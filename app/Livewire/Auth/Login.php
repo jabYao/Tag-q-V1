@@ -84,7 +84,10 @@ class Login extends Component
 
     public function throttleKey(): string
     {
-        return mb_strtolower($this->email).'|'.request()->ip();
+        // `REMOTE_ADDR` es el par TCP real, no una cabecera: un cliente no
+        // puede cambiarlo como sí puede falsificar `X-Forwarded-For`. Con
+        // `request()->ip()` el throttle se evadía rotando esa cabecera.
+        return mb_strtolower($this->email).'|'.(string) request()->server('REMOTE_ADDR');
     }
 
     public function render()
