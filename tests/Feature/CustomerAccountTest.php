@@ -55,11 +55,12 @@ class CustomerAccountTest extends TestCase
             ->assertSee('MI CUENTA')
             ->assertSee('Carla Cliente')
             ->assertSee('carla@tagq.co')
+            ->assertSee('name="current_password"', false)
             ->assertDontSee($cliente->password)
             ->assertDontSee('name="password"', false);
     }
 
-    public function test_el_cliente_actualiza_nombre_y_email_sin_tocar_rol_ni_password(): void
+    public function test_el_cliente_actualiza_nombre_y_email_con_la_contrasena_actual_sin_tocar_rol_ni_password(): void
     {
         $cliente = $this->cliente(['password' => 'original123']);
         $hashOriginal = $cliente->password;
@@ -68,6 +69,7 @@ class CustomerAccountTest extends TestCase
             ->put(route('customer.account.update'), [
                 'name' => 'Carla Actualizada',
                 'email' => 'carla.actualizada@tagq.co',
+                'current_password' => 'original123',
                 'role' => 'admin',
                 'password' => 'nueva12345',
                 'password_confirmation' => 'nueva12345',
@@ -81,6 +83,85 @@ class CustomerAccountTest extends TestCase
         $this->assertSame('cliente', $cliente->role);
         $this->assertSame($hashOriginal, $cliente->password);
         $this->assertTrue(Hash::check('original123', $cliente->password));
+    }
+
+    public function test_cambiar_el_correo_sin_contrasena_actual_falla(): void
+    {
+        $cliente = $this->cliente(['email' => 'carla@tagq.co', 'password' => 'original123']);
+
+        $this->actingAs($cliente)
+            ->put(route('customer.account.update'), [
+                'name' => 'Carla Cliente',
+                'email' => 'atacante@evil.test',
+            ])
+            ->assertSessionHasErrors([
+                'current_password' => 'Ingresa tu contraseña actual para cambiar el correo.',
+            ]);
+
+        $this->assertSame('carla@tagq.co', $cliente->refresh()->email);
+    }
+
+    public function test_cambiar_el_correo_con_una_contrasena_actual_incorrecta_falla(): void
+    {
+        $cliente = $this->cliente(['email' => 'carla@tagq.co', 'password' => 'original123']);
+
+        $this->actingAs($cliente)
+            ->put(route('customer.account.update'), [
+                'name' => 'Carla Cliente',
+                'email' => 'atacante@evil.test',
+                'current_password' => 'equivocada',
+            ])
+            ->assertSessionHasErrors([
+                'current_password' => 'La contraseña actual no es correcta.',
+            ]);
+
+        $this->assertSame('carla@tagq.co', $cliente->refresh()->email);
+    }
+
+    public function test_cambiar_solo_el_nombre_no_exige_la_contrasena_actual(): void
+    {
+        $cliente = $this->cliente(['email' => 'carla@tagq.co', 'password' => 'original123']);
+
+        $this->actingAs($cliente)
+            ->put(route('customer.account.update'), [
+                'name' => 'Carla Renombrada',
+                'email' => 'carla@tagq.co',
+            ])
+            ->assertRedirect(route('customer.account.edit'))
+            ->assertSessionHasNoErrors();
+
+        $cliente->refresh();
+        $this->assertSame('Carla Renombrada', $cliente->name);
+        $this->assertSame('carla@tagq.co', $cliente->email);
+    }
+
+    public function test_un_correo_malformado_no_provoca_un_error_del_servidor(): void
+    {
+        $cliente = $this->cliente(['email' => 'carla@tagq.co', 'password' => 'original123']);
+
+        $this->actingAs($cliente)
+            ->put(route('customer.account.update'), [
+                'name' => 'Carla Cliente',
+                'email' => ['carla@tagq.co'],
+            ])
+            ->assertSessionHasErrors(['email' => 'Ingresa un correo válido.']);
+
+        $this->assertSame('carla@tagq.co', $cliente->refresh()->email);
+    }
+
+    public function test_una_contrasena_malformada_no_provoca_un_error_del_servidor(): void
+    {
+        $cliente = $this->cliente(['email' => 'carla@tagq.co', 'password' => 'original123']);
+
+        $this->actingAs($cliente)
+            ->put(route('customer.account.update'), [
+                'name' => 'Carla Cliente',
+                'email' => 'nueva@tagq.co',
+                'current_password' => ['original123'],
+            ])
+            ->assertSessionHasErrors(['current_password' => 'La contraseña actual no es válida.']);
+
+        $this->assertSame('carla@tagq.co', $cliente->refresh()->email);
     }
 
     public function test_actualizar_los_datos_valida_email_unico_y_campos_obligatorios(): void

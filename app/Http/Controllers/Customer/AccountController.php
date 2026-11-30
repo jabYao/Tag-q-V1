@@ -27,7 +27,18 @@ class AccountController extends Controller
 
     public function update(UpdateAccountRequest $request): RedirectResponse
     {
-        $request->user()->update($request->validated());
+        $user = $request->user();
+        $data = $request->safe()->only(['name', 'email']);
+
+        $user->fill($data);
+
+        // La dirección anterior deja de ser fuente de recuperación: el cambio
+        // invalida cualquier verificación previa de la cuenta.
+        if ($data['email'] !== $user->getOriginal('email')) {
+            $user->forceFill(['email_verified_at' => null]);
+        }
+
+        $user->save();
 
         return redirect()
             ->route('customer.account.edit')
