@@ -7,9 +7,12 @@ use Illuminate\Database\Eloquent\Model;
 /**
  * Registro pendiente de verificación por código de correo.
  *
- * Nunca guarda el código ni la contraseña en claro: ambos se almacenan
- * con hash. El registro se elimina (o se invalida por expiración) antes
- * de crear el User definitivo.
+ * Nunca guarda el código en claro: se almacena con hash. La contraseña no se
+ * guarda en esta fila; vive cifrada en la sesión que inició el registro y se
+ * consume al verificar. El token hasheado liga la fila a esa sesión.
+ *
+ * El registro se elimina (o se invalida por expiración) antes de crear el
+ * User definitivo.
  */
 class RegistrationVerification extends Model
 {
@@ -25,7 +28,7 @@ class RegistrationVerification extends Model
     protected $fillable = [
         'name',
         'email',
-        'password',
+        'token',
         'code',
         'attempts',
         'expires_at',
