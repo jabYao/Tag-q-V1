@@ -70,6 +70,11 @@ class SecurityHeadersProbeTest extends TestCase
 
     public function test_las_cabeceras_estan_en_webhook_y_endpoint_de_livewire(): void
     {
+        // Secreto explícito: el test no debe depender de que `.env` lo defina.
+        // Sin secreto el webhook responde 500 por configuración ausente, y esa
+        // respuesta no ejercita el camino 401 que este test verifica.
+        config(['services.wompi.events_secret' => 'probe-events-secret']);
+
         $webhook = $this->postJson('/webhooks/wompi', ['event' => 'transaction.updated', 'data' => []]);
         $webhook->assertStatus(401);
         $this->assertSecurityHeaders($webhook, 'webhook Wompi');
