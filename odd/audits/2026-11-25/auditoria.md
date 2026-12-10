@@ -3,7 +3,7 @@
 **Fecha:** 2026-11-25
 **Commit auditado:** `f6d7f3c` (`main`, post-merge PR #2)
 **Alcance:** 94 rutas, 83 archivos PHP (`app/`), 72 vistas Blade, JS del storefront, `config/`, `database/`, `.github/workflows/`, `railway.json`.
-**Estado:** COMPLETA — pasadas 1–7 de 7 completadas. 34 hallazgos (1 P0 condicional, 3 P1, 11 P2, 19 P3). Verificación dinámica: 7 hallazgos reproducidos (6 con pruebas PHPUnit temporales, P3-30 en navegador) y matriz de 78 rutas × 4 roles; suite base 778/778 en verde. Responsive: 54 combinaciones página×viewport medidas a 360/768/1280. **4 hallazgos P2 corregidos localmente** (`f50bff9`, `69095c0`, `c292503`, `a58b1ee`), pendientes de push y CI verde.
+**Estado:** COMPLETA — pasadas 1–7 de 7 completadas. 34 hallazgos (1 P0 condicional, 3 P1, 11 P2, 19 P3). Verificación dinámica: 7 hallazgos reproducidos (6 con pruebas PHPUnit temporales, P3-30 en navegador) y matriz de 78 rutas × 4 roles; suite base 778/778 en verde. Responsive: 54 combinaciones página×viewport medidas a 360/768/1280. **4 hallazgos P2 corregidos con CI verde** (`f50bff9`, `69095c0`, `c292503`, `a58b1ee`, run 48630859907).
 
 ## Criterios de severidad
 
