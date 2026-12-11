@@ -20,6 +20,9 @@ class Order extends Model
         'payment_method',
         'shipping_address',
         'wompi_transaction_id',
+        'paid_manual_at',
+        'paid_manual_by_id',
+        'paid_manual_reason',
         'wompi_refund_id',
         'refund_status',
         'refund_requested_at',
@@ -34,6 +37,7 @@ class Order extends Model
             'shipping_cost' => 'integer',
             'shipping_address' => 'array',
             'advance_confirmed_at' => 'datetime',
+            'paid_manual_at' => 'datetime',
             'refund_requested_at' => 'datetime',
         ];
     }
@@ -51,6 +55,11 @@ class Order extends Model
     public function advanceConfirmedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'advance_confirmed_by_id');
+    }
+
+    public function paidManualBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'paid_manual_by_id');
     }
 
     /**

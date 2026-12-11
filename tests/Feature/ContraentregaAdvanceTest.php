@@ -144,18 +144,26 @@ class ContraentregaAdvanceTest extends TestCase
 
     public function test_el_envio_gratis_y_wompi_avanzan_sin_abono(): void
     {
-        $orders = [
-            $this->order(['shipping_cost' => 0]),
-            $this->order(['shipping_cost' => 15000, 'payment_method' => 'wompi']),
-        ];
+        $gratis = $this->order(['shipping_cost' => 0]);
 
-        foreach ($orders as $order) {
-            $this->actingAs($this->admin)
-                ->patch(route('admin.orders.status', $order), ['status' => 'pagado'])
-                ->assertSessionHasNoErrors();
+        $this->actingAs($this->admin)
+            ->patch(route('admin.orders.status', $gratis), ['status' => 'pagado'])
+            ->assertSessionHasNoErrors();
 
-            $this->assertSame('pagado', $order->fresh()->status);
-        }
+        $this->assertSame('pagado', $gratis->fresh()->status);
+
+        // Un pedido Wompi no lo confirma el panel: exige override del admin con
+        // motivo (P1-02), pero el abono de envío no aplica a pagos en línea.
+        $wompi = $this->order(['shipping_cost' => 15000, 'payment_method' => 'wompi']);
+
+        $this->actingAs($this->admin)
+            ->patch(route('admin.orders.status', $wompi), [
+                'status' => 'pagado',
+                'override_reason' => 'Pago confirmado en Wompi; el webhook no llegó.',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame('pagado', $wompi->fresh()->status);
     }
 
     public function test_el_detalle_muestra_el_abono_y_el_saldo_al_recibir(): void

@@ -6,7 +6,9 @@ use App\Models\Category;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
+use App\Services\CheckoutService;
 use App\Services\OrderStatusService;
+use App\Services\WompiService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -437,6 +439,221 @@ class AdminOrderManagementTest extends TestCase
             ->assertRedirect(route('admin.orders.show', $order));
 
         $this->assertSame('en_preparacion', $order->fresh()->status);
+    }
+
+    public function test_empleado_no_puede_marcar_pagado_un_pedido_wompi_sin_webhook(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+
+        $this->actingAs($this->empleado)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.status', $order), ['status' => 'pagado'])
+            ->assertRedirect(route('admin.orders.show', $order))
+            ->assertSessionHasErrors('status');
+
+        $order->refresh();
+        $this->assertSame('pendiente_de_pago', $order->status);
+        $this->assertNull($order->paid_manual_at);
+        $this->assertStringContainsString('administrador', (string) session('errors')->first('status'));
+    }
+
+    public function test_admin_sin_motivo_no_puede_marcar_pagado_un_pedido_wompi_sin_webhook(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.status', $order), ['status' => 'pagado'])
+            ->assertRedirect(route('admin.orders.show', $order))
+            ->assertSessionHasErrors('status');
+
+        $order->refresh();
+        $this->assertSame('pendiente_de_pago', $order->status);
+        $this->assertNull($order->paid_manual_at);
+        $this->assertStringContainsString('motivo', (string) session('errors')->first('status'));
+    }
+
+    public function test_admin_marca_pagado_un_pedido_wompi_con_motivo_y_queda_registrado(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.status', $order), [
+                'status' => 'pagado',
+                'override_reason' => 'Pago confirmado en el panel de Wompi; el webhook no llegó.',
+            ])
+            ->assertRedirect(route('admin.orders.show', $order))
+            ->assertSessionHasNoErrors();
+
+        $order->refresh();
+        $this->assertSame('pagado', $order->status);
+        $this->assertNotNull($order->paid_manual_at);
+        $this->assertSame($this->admin->id, $order->paid_manual_by_id);
+        $this->assertSame('Pago confirmado en el panel de Wompi; el webhook no llegó.', $order->paid_manual_reason);
+        $this->assertDatabaseHas('orders', [
+            'id' => $order->id,
+            'paid_manual_by_id' => $this->admin->id,
+        ]);
+
+        // El registro auditable se muestra en el detalle del pedido.
+        $this->actingAs($this->admin)
+            ->get(route('admin.orders.show', $order))
+            ->assertOk()
+            ->assertSee('Motivo del override')
+            ->assertSee('Pago confirmado en el panel de Wompi; el webhook no llegó.');
+    }
+
+    public function test_admin_no_puede_marcar_pagado_con_un_motivo_en_blanco(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.status', $order), [
+                'status' => 'pagado',
+                'override_reason' => "   \n\t ",
+            ])
+            ->assertRedirect(route('admin.orders.show', $order))
+            ->assertSessionHasErrors('status');
+
+        $order->refresh();
+        $this->assertSame('pendiente_de_pago', $order->status);
+        $this->assertNull($order->paid_manual_at);
+        $this->assertNull($order->paid_manual_reason);
+    }
+
+    public function test_admin_puede_usar_un_motivo_de_500_caracteres(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+        $reason = str_repeat('Pago confirmado en Wompi; el webhook no llegó. ', 12);
+        $reason = substr($reason, 0, 500);
+
+        $this->actingAs($this->admin)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.status', $order), [
+                'status' => 'pagado',
+                'override_reason' => $reason,
+            ])
+            ->assertRedirect(route('admin.orders.show', $order))
+            ->assertSessionHasNoErrors();
+
+        $order->refresh();
+        $this->assertSame('pagado', $order->status);
+        $this->assertSame($reason, $order->paid_manual_reason);
+    }
+
+    public function test_webhook_tardio_no_pisa_el_registro_manual(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.status', $order), [
+                'status' => 'pagado',
+                'override_reason' => 'Confirmado por teléfono con Wompi.',
+            ])
+            ->assertSessionHasNoErrors();
+
+        // El webhook que llega después ya no cambia el pedido: queda el
+        // registro manual como evidencia del override.
+        app(WompiService::class)->applyTransactionStatus($order->fresh(), 'APPROVED', 'tx-t2-tardio');
+
+        $order->refresh();
+        $this->assertSame('pagado', $order->status);
+        $this->assertSame('Confirmado por teléfono con Wompi.', $order->paid_manual_reason);
+        $this->assertSame($this->admin->id, $order->paid_manual_by_id);
+    }
+
+    public function test_el_servicio_rechaza_el_override_sin_actor_o_de_empleado(): void
+    {
+        $service = app(OrderStatusService::class);
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+
+        try {
+            $service->transition($order, 'pagado');
+            $this->fail('El servicio aceptó el override sin actor.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('administrador', $e->getMessage());
+        }
+
+        try {
+            $service->transition($order, 'pagado', $this->empleado, 'motivo');
+            $this->fail('El servicio aceptó el override de un empleado.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('administrador', $e->getMessage());
+        }
+
+        $this->assertSame('pendiente_de_pago', $order->fresh()->status);
+        $this->assertNull($order->fresh()->paid_manual_at);
+    }
+
+    public function test_contraentrega_pagado_no_registra_override_manual(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::PAYMENT_METHOD,
+        ]);
+
+        $this->actingAs($this->empleado)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.status', $order), ['status' => 'pagado'])
+            ->assertRedirect(route('admin.orders.show', $order))
+            ->assertSessionHasNoErrors();
+
+        $order->refresh();
+        $this->assertSame('pagado', $order->status);
+        $this->assertNull($order->paid_manual_at);
+        $this->assertNull($order->paid_manual_reason);
+    }
+
+    public function test_empleado_no_ve_el_boton_pagado_de_un_wompi_pendiente(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+
+        $this->actingAs($this->empleado)
+            ->get(route('admin.orders.show', $order))
+            ->assertOk()
+            ->assertDontSee('name="override_reason"', false)
+            ->assertDontSee('Marcar como Pagado');
+    }
+
+    public function test_admin_ve_el_motivo_de_override_en_un_wompi_pendiente(): void
+    {
+        $order = $this->order([
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.orders.show', $order))
+            ->assertOk()
+            ->assertSee('name="override_reason"', false)
+            ->assertSee('Marcar como Pagado');
     }
 
     public function test_transicion_invalida_es_rechazada_con_error_en_espanol(): void

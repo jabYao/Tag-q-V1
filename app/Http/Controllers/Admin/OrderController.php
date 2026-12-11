@@ -85,24 +85,40 @@ class OrderController extends Controller
 
     public function show(Order $order): View
     {
-        $order->load(['user', 'items.product', 'advanceConfirmedBy']);
+        $order->load(['user', 'items.product', 'advanceConfirmedBy', 'paidManualBy']);
+
+        $isAdmin = (bool) auth()->user()?->isAdmin();
+        $paidOverrideRequired = $this->statuses->requiresAdminOverride($order, 'pagado');
+
+        // Un reembolso en curso congela el avance operativo en el panel.
+        $availableTransitions = RefundStatus::isPending($order->refund_status)
+            ? []
+            : $this->statuses->availableTransitions((string) $order->status);
+
+        // El empleado no puede marcar pagado un pedido Wompi sin webhook: el
+        // botón no se le ofrece (el servicio lo rechaza igualmente).
+        if ($paidOverrideRequired && ! $isAdmin) {
+            $availableTransitions = array_values(array_filter(
+                $availableTransitions,
+                fn (string $target): bool => $target !== 'pagado'
+            ));
+        }
 
         return view('admin.orders.show', [
             'order' => $order,
             'statuses' => OrderStatusService::STATUSES,
             'statusLabels' => OrderStatusService::LABELS,
-            // Un reembolso en curso congela el avance operativo en el panel.
-            'availableTransitions' => RefundStatus::isPending($order->refund_status)
-                ? []
-                : $this->statuses->availableTransitions((string) $order->status),
+            'availableTransitions' => $availableTransitions,
+            // El motivo del override solo se pide al admin que puede usarlo.
+            'paidOverrideRequired' => $paidOverrideRequired && $isAdmin,
             'canCancel' => $this->cancellations->canCancel($order),
             // Reembolsar es exclusivo del admin: el empleado no ve el botón.
-            'canRefund' => $this->cancellations->canRefund($order) && (bool) auth()->user()?->isAdmin(),
+            'canRefund' => $this->cancellations->canRefund($order) && $isAdmin,
             // Confirmar el abono es exclusivo del admin: el empleado no lo ve.
             'canConfirmAdvance' => $order->requiresAdvance()
                 && $order->status === OrderStatusService::STATUS_PENDING
                 && ! $order->hasConfirmedAdvance()
-                && (bool) auth()->user()?->isAdmin(),
+                && $isAdmin,
             'refundStatusLabel' => RefundStatus::label($order->refund_status),
         ]);
     }
@@ -111,10 +127,16 @@ class OrderController extends Controller
     {
         $data = $request->validate([
             'status' => ['required', Rule::in(OrderStatusService::STATUSES)],
+            'override_reason' => ['nullable', 'string', 'max:500'],
         ]);
 
         try {
-            $this->statuses->transition($order, $data['status']);
+            $this->statuses->transition(
+                $order,
+                $data['status'],
+                $request->user(),
+                $data['override_reason'] ?? null
+            );
         } catch (\RuntimeException $e) {
             return redirect()
                 ->route('admin.orders.show', $order)
