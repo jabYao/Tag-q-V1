@@ -146,6 +146,68 @@ class LoginTest extends TestCase
         $this->assertGuest();
     }
 
+    public function test_el_throttle_no_se_evade_rotando_x_forwarded_for(): void
+    {
+        $user = User::factory()->create(['role' => 'admin', 'password' => 'secreto123']);
+        $snapshot = $this->loginSnapshot();
+
+        $attempt = function (string $password, string $forwardedFor) use ($snapshot, $user) {
+            return $this->withHeaders([
+                'X-Forwarded-For' => $forwardedFor,
+                'X-Livewire' => 'true',
+                'Accept' => 'application/json',
+            ])->withServerVariables(['REMOTE_ADDR' => '10.0.0.5'])->postJson(route('default-livewire.update'), [
+                'components' => [[
+                    'snapshot' => $snapshot,
+                    'updates' => ['email' => $user->email, 'password' => $password],
+                    'calls' => [['path' => '', 'method' => 'login', 'params' => []]],
+                ]],
+            ]);
+        };
+
+        // Cinco fallos, cada uno con una IP falsa distinta en X-Forwarded-For.
+        for ($i = 0; $i < Login::MAX_ATTEMPTS; $i++) {
+            $attempt('mala', '203.0.113.'.$i);
+        }
+
+        // El sexto intento trae la contraseña correcta y otra IP falsa: el
+        // throttle debe haber contado los cinco fallos anteriores por correo.
+        $blocked = $attempt('secreto123', '203.0.113.99');
+
+        $this->assertGuest();
+
+        // No basta con seguir como invitado: la respuesta debe ser el bloqueo
+        // del limitador, no un login roto que también dejaría al invitado.
+        $snapshot = json_decode((string) $blocked->json('components.0.snapshot'), true);
+        $error = $snapshot['memo']['errors']['email'][0] ?? '';
+
+        $this->assertMatchesRegularExpression(
+            '/^Demasiados intentos\. Vuelve a intentarlo en \d+ segundos\.$/',
+            $error
+        );
+    }
+
+    /**
+     * Extrae el snapshot de Livewire del componente de login del HTML.
+     */
+    private function loginSnapshot(): string
+    {
+        $html = $this->get(route('login'))->assertOk()->getContent();
+
+        preg_match_all('/wire:snapshot="([^"]+)"/', $html, $matches);
+
+        foreach ($matches[1] as $raw) {
+            $json = htmlspecialchars_decode($raw, ENT_QUOTES | ENT_SUBSTITUTE);
+            $decoded = json_decode($json, true);
+
+            if (($decoded['memo']['name'] ?? null) === 'auth.login') {
+                return $json;
+            }
+        }
+
+        $this->fail('No se encontró el snapshot de Livewire del componente auth.login.');
+    }
+
     public function test_logout_cierra_sesion_y_vuelve_al_login(): void
     {
         $user = User::factory()->create(['role' => 'admin']);

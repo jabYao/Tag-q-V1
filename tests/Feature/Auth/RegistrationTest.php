@@ -27,9 +27,9 @@ class RegistrationTest extends TestCase
     }
 
     /**
-     * Registra un pendiente válido y devuelve [email, código].
+     * Registra un pendiente válido y devuelve [email, código, sesión].
      *
-     * @return array{0: string, 1: string}
+     * @return array{0: string, 1: string, 2: array<string, mixed>}
      */
     private function registerPending(array $overrides = []): array
     {
@@ -38,7 +38,22 @@ class RegistrationTest extends TestCase
         $this->post(route('register.store'), $payload)
             ->assertRedirect(route('register.verify'));
 
-        return [$payload['email'], $this->latestCode()];
+        return [$payload['email'], $this->latestCode(), $this->registrationSession()];
+    }
+
+    /**
+     * Datos que el controlador deja en la sesión para completar la verificación.
+     *
+     * @return array<string, mixed>
+     */
+    private function registrationSession(): array
+    {
+        return [
+            'registration_email' => session('registration_email'),
+            'registration_token' => session('registration_token'),
+            'registration_name' => session('registration_name'),
+            'registration_password' => session('registration_password'),
+        ];
     }
 
     private function latestCode(): string
@@ -46,16 +61,22 @@ class RegistrationTest extends TestCase
         return Mail::sent(RegistrationVerificationCode::class)->last()->code;
     }
 
-    private function postVerify(string $email, string $code)
+    private function postVerify(string $email, string $code, array $session = [])
     {
-        return $this->withSession(['registration_email' => $email])
-            ->post(route('register.verify.submit'), ['code' => $code]);
+        return $this->withSession(array_merge([
+            'registration_email' => $email,
+            'registration_token' => session('registration_token'),
+            'registration_name' => session('registration_name'),
+            'registration_password' => session('registration_password'),
+        ], $session))->post(route('register.verify.submit'), ['code' => $code]);
     }
 
     private function postResend(string $email)
     {
-        return $this->withSession(['registration_email' => $email])
-            ->post(route('register.resend'));
+        return $this->withSession([
+            'registration_email' => $email,
+            'registration_token' => session('registration_token'),
+        ])->post(route('register.resend'));
     }
 
     public function test_el_formulario_de_registro_renderiza_para_invitados(): void
@@ -159,10 +180,11 @@ class RegistrationTest extends TestCase
         $this->assertDatabaseHas('registration_verifications', ['email' => $payload['email']]);
         $this->assertDatabaseMissing('users', ['email' => $payload['email']]);
 
-        // Nunca se guarda el código ni la contraseña en claro.
+        // Nunca se guarda el código ni la contraseña en claro, ni la contraseña
+        // siquiera hasheada: la fila no es fuente de verdad para la clave.
         $pending = RegistrationVerification::where('email', $payload['email'])->firstOrFail();
         $this->assertNotSame($this->latestCode(), $pending->code);
-        $this->assertNotSame('secreto123', $pending->password);
+        $this->assertNull($pending->password, 'La contraseña no se persiste en la verificación');
 
         Mail::assertSent(RegistrationVerificationCode::class, fn ($mail) => $mail->hasTo($payload['email']));
     }
@@ -254,6 +276,39 @@ class RegistrationTest extends TestCase
         $this->travel(RegistrationVerification::CODE_TTL_MINUTES + 1)->minutes();
 
         $this->postVerify($email, $code)
+            ->assertSessionHasErrors('code');
+
+        $this->assertDatabaseMissing('users', ['email' => $email]);
+    }
+
+    public function test_un_tercero_no_puede_reemplazar_la_verificacion_de_otro_correo(): void
+    {
+        Mail::fake();
+
+        // La víctima inicia el registro con su propia contraseña.
+        [$email, , $victimSession] = $this->registerPending([
+            'name' => 'Víctima',
+            'email' => 'victima@example.com',
+            'password' => 'clave-victima',
+            'password_confirmation' => 'clave-victima',
+        ]);
+
+        // Pasado el TTL, un tercero registra el mismo correo con otra contraseña.
+        $this->travel(RegistrationVerification::CODE_TTL_MINUTES + 1)->minutes();
+        session()->flush();
+
+        $this->post(route('register.store'), $this->validPayload([
+            'name' => 'Tercero',
+            'email' => $email,
+            'password' => 'clave-tercero',
+            'password_confirmation' => 'clave-tercero',
+        ]))->assertRedirect(route('register.verify'));
+
+        $attackerCode = $this->latestCode();
+
+        // La víctima vuelve con su sesión original y el código que recibió:
+        // la verificación del tercero no debe aceptarle la cuenta.
+        $this->postVerify($email, $attackerCode, $victimSession)
             ->assertSessionHasErrors('code');
 
         $this->assertDatabaseMissing('users', ['email' => $email]);

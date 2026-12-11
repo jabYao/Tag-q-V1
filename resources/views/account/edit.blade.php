@@ -66,6 +66,22 @@
                         @enderror
                     </div>
 
+                    <div class="auth-field">
+                        <label for="current_password" class="auth-label">Contraseña actual</label>
+                        <input
+                            id="current_password"
+                            type="password"
+                            name="current_password"
+                            autocomplete="current-password"
+                            class="auth-input"
+                            @error('current_password') aria-invalid="true" aria-describedby="current_password-error" @enderror
+                        >
+                        <p id="current_password-hint" class="auth-hint">Solo necesaria si cambias el correo electrónico.</p>
+                        @error('current_password')
+                            <p id="current_password-error" class="auth-error" role="alert">{{ $message }}</p>
+                        @enderror
+                    </div>
+
                     <button type="submit" class="auth-submit">Guardar cambios</button>
                 </form>
             </section>

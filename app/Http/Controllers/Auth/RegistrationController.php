@@ -10,17 +10,29 @@ use App\Mail\RegistrationVerificationCode;
 use App\Models\RegistrationVerification;
 use App\Models\User;
 use App\Services\ConsentService;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\View\View;
 
 class RegistrationController extends Controller
 {
     /** Clave de sesión que recuerda el correo en proceso de verificación. */
     private const SESSION_EMAIL = 'registration_email';
+
+    /** Token secreto que liga la fila pendiente a esta sesión. */
+    private const SESSION_TOKEN = 'registration_token';
+
+    /** Nombre del titular que inició el registro. */
+    private const SESSION_NAME = 'registration_name';
+
+    /** Contraseña cifrada del titular; nunca se guarda en la fila. */
+    private const SESSION_PASSWORD = 'registration_password';
 
     /**
      * Formulario público de registro (solo invitados).
@@ -46,11 +58,15 @@ class RegistrationController extends Controller
 
         $code = $this->generateCode();
 
+        // Solo el hash del token queda en la fila: la fila no puede reclamarse
+        // desde otra sesión aunque conozca el correo.
+        $token = Str::random(64);
+
         RegistrationVerification::query()->updateOrCreate(
             ['email' => $data['email']],
             [
                 'name' => $data['name'],
-                'password' => Hash::make($data['password']),
+                'token' => hash('sha256', $token),
                 'code' => Hash::make($code),
                 'attempts' => 0,
                 'expires_at' => now()->addMinutes(RegistrationVerification::CODE_TTL_MINUTES),
@@ -69,7 +85,14 @@ class RegistrationController extends Controller
             $data['email'],
         );
 
-        $request->session()->put(self::SESSION_EMAIL, $data['email']);
+        // La contraseña viaja cifrada en la sesión: la fila pendiente deja de
+        // ser fuente de verdad para la clave de la cuenta.
+        $request->session()->put([
+            self::SESSION_EMAIL => $data['email'],
+            self::SESSION_TOKEN => $token,
+            self::SESSION_NAME => $data['name'],
+            self::SESSION_PASSWORD => Crypt::encryptString($data['password']),
+        ]);
 
         return redirect()
             ->route('register.verify')
@@ -97,8 +120,18 @@ class RegistrationController extends Controller
     public function verify(VerifyRegistrationRequest $request): RedirectResponse
     {
         $email = $request->session()->get(self::SESSION_EMAIL);
+        $token = $request->session()->get(self::SESSION_TOKEN);
+        $name = $request->session()->get(self::SESSION_NAME);
+        $encryptedPassword = $request->session()->get(self::SESSION_PASSWORD);
 
-        if ($email === null) {
+        // Sin la sesión que inició el registro no hay titular a quien crear.
+        if ($email === null || $token === null || $name === null || $encryptedPassword === null) {
+            return redirect()->route('register');
+        }
+
+        try {
+            $password = Crypt::decryptString($encryptedPassword);
+        } catch (DecryptException) {
             return redirect()->route('register');
         }
 
@@ -108,7 +141,11 @@ class RegistrationController extends Controller
             ->where('expires_at', '<=', now())
             ->delete();
 
-        $pending = RegistrationVerification::query()->where('email', $email)->first();
+        // La fila debe pertenecer a esta sesión, no solo al correo.
+        $pending = RegistrationVerification::query()
+            ->where('email', $email)
+            ->where('token', hash('sha256', $token))
+            ->first();
 
         if ($pending === null) {
             return back()->withErrors(['code' => 'El código expiró o no es válido. Solicita uno nuevo.']);
@@ -129,12 +166,13 @@ class RegistrationController extends Controller
             return back()->withErrors(['code' => $message]);
         }
 
-        // La contraseña pendiente ya está hasheada; el cast "hashed" del User no la vuelve a hashear.
-        DB::transaction(function () use ($pending) {
+        // Nombre y contraseña salen de la sesión, no de una fila que un tercero
+        // pudo haber reemplazado.
+        DB::transaction(function () use ($pending, $email, $name, $password) {
             $user = User::create([
-                'name' => $pending->name,
-                'email' => $pending->email,
-                'password' => $pending->password,
+                'name' => $name,
+                'email' => $email,
+                'password' => $password,
                 'role' => 'cliente',
                 'is_active' => true,
             ]);
@@ -144,7 +182,12 @@ class RegistrationController extends Controller
             $pending->delete();
         });
 
-        $request->session()->forget(self::SESSION_EMAIL);
+        $request->session()->forget([
+            self::SESSION_EMAIL,
+            self::SESSION_TOKEN,
+            self::SESSION_NAME,
+            self::SESSION_PASSWORD,
+        ]);
 
         return redirect()
             ->route('login')
@@ -157,8 +200,9 @@ class RegistrationController extends Controller
     public function resend(ResendRegistrationCodeRequest $request): RedirectResponse
     {
         $email = $request->session()->get(self::SESSION_EMAIL);
+        $token = $request->session()->get(self::SESSION_TOKEN);
 
-        if ($email === null) {
+        if ($email === null || $token === null) {
             return redirect()->route('register');
         }
 
@@ -178,7 +222,11 @@ class RegistrationController extends Controller
 
         $code = $this->generateCode();
 
+        // Rotar el token devuelve la fila a esta sesión aunque un tercero la
+        // hubiera reemplazado: el código va al correo del titular y solo esta
+        // sesión puede consumirlo.
         $pending->update([
+            'token' => hash('sha256', $token),
             'code' => Hash::make($code),
             'attempts' => 0,
             'expires_at' => now()->addMinutes(RegistrationVerification::CODE_TTL_MINUTES),
