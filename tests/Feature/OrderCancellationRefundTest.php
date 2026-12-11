@@ -662,6 +662,123 @@ class OrderCancellationRefundTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_empleado_no_puede_disparar_un_reembolso_por_la_ruta_de_cancelacion(): void
+    {
+        Http::fake();
+
+        $product = $this->product(['stock' => 5]);
+        $order = $this->order($product, [
+            'status' => 'pagado',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+            'wompi_transaction_id' => 'txn_cancel_empleado',
+        ]);
+
+        $this->actingAs($this->empleado)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.cancel', $order))
+            ->assertForbidden();
+
+        $order->refresh();
+        $this->assertSame('pagado', $order->status, 'El empleado no puede reembolsar por la ruta de cancelación');
+        $this->assertNull($order->refund_status);
+        $this->assertSame(4, $product->fresh()->stock);
+        Http::assertNothingSent();
+    }
+
+    public function test_empleado_cancela_pendiente_wompi_sin_llamar_a_wompi(): void
+    {
+        Http::fake();
+
+        $product = $this->product(['stock' => 5]);
+        $order = $this->order($product, [
+            'status' => 'pendiente_de_pago',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+        ], quantity: 2);
+
+        $this->actingAs($this->empleado)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.cancel', $order))
+            ->assertRedirect(route('admin.orders.show', $order))
+            ->assertSessionHasNoErrors();
+
+        $order->refresh();
+        $this->assertSame('cancelado', $order->status);
+        $this->assertSame(5, $product->fresh()->stock);
+        $this->assertNull($order->refund_status);
+        Http::assertNothingSent();
+    }
+
+    public function test_empleado_cancela_contraentrega_pagado_sin_mover_dinero(): void
+    {
+        Http::fake();
+
+        $product = $this->product(['stock' => 5]);
+        $order = $this->order($product, [
+            'status' => 'pagado',
+            'payment_method' => CheckoutService::PAYMENT_METHOD,
+        ], quantity: 2);
+
+        $this->actingAs($this->empleado)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.cancel', $order))
+            ->assertRedirect(route('admin.orders.show', $order))
+            ->assertSessionHasNoErrors();
+
+        $order->refresh();
+        $this->assertSame('cancelado', $order->status);
+        $this->assertSame(5, $product->fresh()->stock);
+        Http::assertNothingSent();
+    }
+
+    public function test_empleado_403_en_pagado_wompi_deja_la_fila_intacta(): void
+    {
+        Http::fake();
+
+        $product = $this->product(['stock' => 5]);
+        $order = $this->order($product, [
+            'status' => 'pagado',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+            'wompi_transaction_id' => 'txn_probe_pending',
+            'refund_status' => RefundStatus::PENDING,
+            'refund_requested_at' => now()->subMinutes(5),
+            'refund_idempotency_key' => 'idem-probe',
+        ]);
+
+        $before = Order::find($order->id)->getAttributes();
+
+        $this->actingAs($this->empleado)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.cancel', $order))
+            ->assertForbidden();
+
+        $this->assertSame($before, Order::find($order->id)->getAttributes(), 'La fila no cambia tras el 403');
+        $this->assertSame(4, $product->fresh()->stock);
+        Http::assertNothingSent();
+    }
+
+    public function test_empleado_403_en_pagado_wompi_sin_transaction_id(): void
+    {
+        Http::fake();
+
+        $product = $this->product(['stock' => 5]);
+        $order = $this->order($product, [
+            'status' => 'pagado',
+            'payment_method' => CheckoutService::WOMPI_PAYMENT_METHOD,
+            'wompi_transaction_id' => null,
+        ]);
+
+        $this->actingAs($this->empleado)
+            ->from(route('admin.orders.show', $order))
+            ->patch(route('admin.orders.cancel', $order))
+            ->assertForbidden();
+
+        $order->refresh();
+        $this->assertSame('pagado', $order->status);
+        $this->assertNull($order->refund_status);
+        $this->assertSame(4, $product->fresh()->stock);
+        Http::assertNothingSent();
+    }
+
     public function test_cliente_no_puede_cancelar_ni_reembolsar(): void
     {
         Http::fake();

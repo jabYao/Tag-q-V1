@@ -163,11 +163,21 @@ class OrderController extends Controller
      * Cancela un pedido sin pago o pagado con contraentrega (restaura el stock).
      *
      * Un pedido Wompi pagado no se marca cancelado: se reembolsa (ver refund).
+     * Cancelar un pago en línea dispara dinero, así que exige admin aunque la
+     * ruta de cancelación esté abierta al empleado para el resto de casos.
      */
     public function cancel(Order $order): RedirectResponse
     {
+        $isAdmin = (bool) auth()->user()?->isAdmin();
+
+        if ($this->cancellations->requiresRefund($order) && ! $isAdmin) {
+            abort(403);
+        }
+
         try {
-            $updated = $this->cancellations->cancel($order);
+            $updated = $this->cancellations->cancel($order, $isAdmin);
+        } catch (\Illuminate\Auth\Access\AuthorizationException) {
+            abort(403);
         } catch (\RuntimeException $e) {
             return redirect()
                 ->route('admin.orders.show', $order)
