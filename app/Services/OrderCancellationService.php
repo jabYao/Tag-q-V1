@@ -65,6 +65,18 @@ class OrderCancellationService
     }
 
     /**
+     * ¿La cancelación de este pedido implica un reembolso Wompi?
+     *
+     * Un pago en línea pagado no se marca cancelado: se reembolsa. La ruta de
+     * cancelación está abierta al empleado, así que el controlador debe exigir
+     * admin antes de dejar que esta operación mueva dinero.
+     */
+    public function requiresRefund(Order $order): bool
+    {
+        return (string) $order->status === self::ORDER_PAID && $this->isWompi($order);
+    }
+
+    /**
      * ¿El panel ofrece el botón de reembolsar para este pedido?
      *
      * Solo un pedido pagado con Wompi, con transacción registrada y sin un
@@ -83,9 +95,14 @@ class OrderCancellationService
      * Cancela un pedido: sin pago o contraentrega se marca cancelado; un pago
      * Wompi se reembolsa con el flujo asíncrono.
      *
+     * `$mayRefund` lo decide el controlador según el rol: un empleado no puede
+     * disparar el reembolso ni siquiera si el pedido cambia a pagado Wompi
+     * entre la lectura del binding y esta relectura (ventana TOCTOU).
+     *
+     * @throws \Illuminate\Auth\Access\AuthorizationException si el reembolso no está autorizado
      * @throws \RuntimeException si el estado no admite cancelación
      */
-    public function cancel(Order $order): Order
+    public function cancel(Order $order, bool $mayRefund = true): Order
     {
         $snapshot = Order::find($order->getKey());
 
@@ -95,7 +112,13 @@ class OrderCancellationService
 
         // Un pago en línea pagado no se cancela: se reembolsa fuera de la
         // transacción de cancelación.
-        if ((string) $snapshot->status === self::ORDER_PAID && $this->isWompi($snapshot)) {
+        if ($this->requiresRefund($snapshot)) {
+            if (! $mayRefund) {
+                throw new \Illuminate\Auth\Access\AuthorizationException(
+                    'Solo un administrador puede reembolsar un pago en línea.'
+                );
+            }
+
             return $this->refund($snapshot);
         }
 
