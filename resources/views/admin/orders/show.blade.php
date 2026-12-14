@@ -189,6 +189,13 @@
                                 @csrf
                                 @method('PATCH')
                                 <input type="hidden" name="status" value="{{ $target }}">
+                                @if($paidOverrideRequired && $target === 'pagado')
+                                    <div class="admin-field">
+                                        <label class="admin-label" for="override-reason">Motivo del pago manual</label>
+                                        <textarea class="admin-textarea" id="override-reason" name="override_reason" rows="3" maxlength="500" required placeholder="Ej.: el pago se confirmó en Wompi pero el webhook no llegó."></textarea>
+                                        <p class="admin-help">Wompi no confirmó este pago por webhook. El override queda registrado con tu usuario y la fecha.</p>
+                                    </div>
+                                @endif
                                 <button class="admin-btn admin-btn--primary" type="submit">Marcar como {{ $statusLabels[$target] ?? $target }}</button>
                             </form>
                         @endforeach
@@ -222,6 +229,19 @@
                         <div class="admin-kv__row">
                             <dt class="admin-kv__term">Motivo del fallo</dt>
                             <dd class="admin-kv__desc">{{ $order->refund_error }}</dd>
+                        </div>
+                    @endif
+                    @if($order->paid_manual_at)
+                        <div class="admin-kv__row">
+                            <dt class="admin-kv__term">Pago manual</dt>
+                            <dd class="admin-kv__desc">
+                                Registrado por {{ $order->paidManualBy?->name ?? 'usuario eliminado' }}
+                                el {{ $order->paid_manual_at->format('d/m/Y H:i') }}
+                            </dd>
+                        </div>
+                        <div class="admin-kv__row">
+                            <dt class="admin-kv__term">Motivo del override</dt>
+                            <dd class="admin-kv__desc">{{ $order->paid_manual_reason }}</dd>
                         </div>
                     @endif
                 </dl>

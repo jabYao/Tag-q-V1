@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Order;
+use App\Models\User;
 use App\Support\RefundStatus;
 
 /**
@@ -21,6 +22,11 @@ use App\Support\RefundStatus;
  * Wompi sigue siendo la fuente autoritativa de los pagos en línea a través de
  * su webhook; el panel solo puede avanzar el flujo operativo, incluida la
  * confirmación de contraentrega de `pendiente_de_pago` a `pagado`.
+ *
+ * Un pedido Wompi en `pendiente_de_pago` no se marca pagado desde el panel:
+ * el webhook es la única confirmación normal. Si la confirmación se perdió,
+ * un administrador puede forzar la transición con un motivo obligatorio y el
+ * override queda registrado en el pedido (`paid_manual_*`).
  *
  * Un pedido contraentrega con abono de envío pendiente no avanza a `pagado`
  * hasta que el administrador confirme la transferencia del abono.
@@ -102,11 +108,30 @@ class OrderStatusService
     }
 
     /**
+     * ¿Marcar este pedido como pagado exige el override de un administrador?
+     *
+     * Un pedido Wompi en `pendiente_de_pago` no tiene confirmación del webhook:
+     * solo un admin puede darlo por pagado, con motivo y registro auditable.
+     * Los pedidos de contraentrega conservan el comportamiento operativo.
+     */
+    public function requiresAdminOverride(Order $order, string $to): bool
+    {
+        return $to === 'pagado'
+            && (string) $order->status === self::STATUS_PENDING
+            && (string) $order->payment_method === CheckoutService::WOMPI_PAYMENT_METHOD;
+    }
+
+    /**
      * Aplica la transición al pedido o falla con un mensaje en español.
+     *
+     * @param  User|null  $actor  Usuario que ejecuta la transición; obligatorio
+     *                            para el override manual de un pago Wompi.
+     * @param  string|null  $overrideReason  Motivo del override, obligatorio
+     *                                       cuando `requiresAdminOverride` es true.
      *
      * @throws \RuntimeException si la transición no pertenece al flujo operativo
      */
-    public function transition(Order $order, string $to): void
+    public function transition(Order $order, string $to, ?User $actor = null, ?string $overrideReason = null): void
     {
         $from = (string) $order->status;
 
@@ -131,6 +156,26 @@ class OrderStatusService
             throw new \RuntimeException(
                 'El pedido contraentrega requiere confirmar el abono de envío antes de avanzar.'
             );
+        }
+
+        if ($this->requiresAdminOverride($order, $to)) {
+            if (! $actor || ! $actor->isAdmin()) {
+                throw new \RuntimeException(
+                    'Solo un administrador puede marcar como pagado un pedido Wompi sin confirmación del webhook.'
+                );
+            }
+
+            $reason = trim((string) $overrideReason);
+
+            if ($reason === '') {
+                throw new \RuntimeException(
+                    'Ingresa el motivo del pago manual; queda registrado en el pedido.'
+                );
+            }
+
+            $order->paid_manual_at = now();
+            $order->paid_manual_by_id = $actor->getKey();
+            $order->paid_manual_reason = $reason;
         }
 
         $order->status = $to;
