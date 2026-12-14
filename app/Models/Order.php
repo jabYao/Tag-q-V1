@@ -23,6 +23,7 @@ class Order extends Model
         'paid_manual_at',
         'paid_manual_by_id',
         'paid_manual_reason',
+        'payment_orphaned_at',
         'wompi_refund_id',
         'refund_status',
         'refund_requested_at',
@@ -38,6 +39,7 @@ class Order extends Model
             'shipping_address' => 'array',
             'advance_confirmed_at' => 'datetime',
             'paid_manual_at' => 'datetime',
+            'payment_orphaned_at' => 'datetime',
             'refund_requested_at' => 'datetime',
         ];
     }
@@ -60,6 +62,21 @@ class Order extends Model
     public function paidManualBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'paid_manual_by_id');
+    }
+
+    /**
+     * ¿Wompi aprobó el pago después de que el pedido se cerrara por TTL y el
+     * cobro sigue sin reembolsar?
+     *
+     * El dinero se cobró pero el pedido no revive: queda marcado para que un
+     * administrador gestione el reembolso manual. La marca es histórica; la
+     * alerta solo aplica mientras el pedido siga cancelado, de modo que un
+     * reembolso aprobado (status `reembolsado`) la retira.
+     */
+    public function isPaymentOrphaned(): bool
+    {
+        return (string) $this->status === 'cancelado'
+            && $this->payment_orphaned_at !== null;
     }
 
     /**

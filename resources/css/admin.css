@@ -1077,6 +1077,20 @@
     color: var(--admin-accent-text);
 }
 
+.admin-stamp--orphan {
+    border-color: rgba(186, 26, 26, 0.35);
+    background: var(--admin-error-soft);
+    color: var(--admin-error-text);
+}
+
+.admin-stamp + .admin-stamp {
+    margin-left: 6px;
+}
+
+.admin-block--orphan {
+    border-color: rgba(186, 26, 26, 0.35);
+}
+
 .admin-total {
     color: var(--admin-ink);
     font: 600 13px/1.2 var(--admin-font-display);

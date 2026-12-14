@@ -19,9 +19,11 @@ use Illuminate\Console\Command;
  * webhook ante un rechazo), así que repetir la ejecución no duplica stock.
  *
  * Se programa cada cinco minutos en `routes/console.php` y es seguro ejecutarlo
- * a mano. No hace llamadas de red a Wompi ni cancela la transacción en la
- * pasarela: si el pago aprobado llega después del cierre, el webhook lo ignora
- * porque el pedido ya no está pendiente.
+ * a mano. Cuando el pedido guardó un transaction id, consulta el estado real en
+ * Wompi antes de cancelar: un pago aprobado se aplica en lugar de cerrarse, un
+ * fallo de consulta deja el pedido pendiente para el siguiente ciclo, y solo se
+ * cancela con certeza de que no se pagó. Si un `APPROVED` llega después del
+ * cierre, el webhook marca el pago como huérfano para reembolso manual.
  */
 class ExpirePendingWompiOrders extends Command
 {

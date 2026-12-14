@@ -203,6 +203,30 @@
                 @endif
             </section>
 
+            @if($order->isPaymentOrphaned())
+                <section class="admin-block admin-block--orphan" aria-labelledby="huerfano-titulo">
+                    <div class="admin-block-head">
+                        <h2 class="admin-block-title" id="huerfano-titulo">Pago huérfano</h2>
+                        <span class="admin-stamp admin-stamp--orphan">Requiere reembolso</span>
+                    </div>
+
+                    <p class="admin-help">
+                        Wompi aprobó este pago después de que el pedido se cerrara por TTL. El pedido no se revive y el stock ya volvió al inventario: reembolsa el cobro a mano.
+                    </p>
+
+                    <dl class="admin-kv">
+                        <div class="admin-kv__row">
+                            <dt class="admin-kv__term">Transacción</dt>
+                            <dd class="admin-kv__desc">{{ $order->wompi_transaction_id ?? '—' }}</dd>
+                        </div>
+                        <div class="admin-kv__row">
+                            <dt class="admin-kv__term">Monto cobrado</dt>
+                            <dd class="admin-kv__desc">{{ \App\Support\Legal::money($order->total) }}</dd>
+                        </div>
+                    </dl>
+                </section>
+            @endif
+
             <section class="admin-block" aria-labelledby="pago-titulo">
                 <div class="admin-block-head">
                     <h2 class="admin-block-title" id="pago-titulo">Pago</h2>

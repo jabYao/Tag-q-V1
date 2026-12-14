@@ -16,9 +16,11 @@ use Illuminate\Console\Command;
  * pedidos: consulta el reembolso por su id si lo conoce o reintenta con la
  * misma idempotency key, y aplica el estado final.
  *
- * Solo afecta `status = pagado` + `refund_status = pending`: los reembolsos ya
- * resueltos, los pedidos cancelados y los que no son Wompi quedan intactos. La
- * conciliación es idempotente: repetir la ejecución no duplica stock ni correos.
+ * Solo afecta pedidos pagados o pagos huérfanos (cancelados por TTL con el
+ * pago aprobado después) con `refund_status = pending`: los reembolsos ya
+ * resueltos, los pedidos cancelados sin pago huérfano y los que no son Wompi
+ * quedan intactos. La conciliación es idempotente: repetir la ejecución no
+ * duplica stock ni correos.
  *
  * Se programa cada diez minutos en `routes/console.php` y es seguro ejecutarlo
  * a mano. Los pedidos solicitados en el último minuto se omiten para no competir
@@ -33,7 +35,13 @@ class ReconcileWompiRefunds extends Command
     public function handle(OrderCancellationService $cancellations): int
     {
         $orders = Order::query()
-            ->where('status', 'pagado')
+            ->where(function ($query): void {
+                $query->where('status', 'pagado')
+                    ->orWhere(function ($query): void {
+                        $query->where('status', 'cancelado')
+                            ->whereNotNull('payment_orphaned_at');
+                    });
+            })
             ->where('refund_status', RefundStatus::PENDING)
             ->whereNotNull('wompi_transaction_id')
             ->where('refund_requested_at', '<=', now()->subMinute())

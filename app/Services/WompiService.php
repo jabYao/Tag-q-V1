@@ -12,6 +12,7 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Integración Wompi Sandbox con Web Checkout.
@@ -90,6 +91,9 @@ class WompiService
 
     /** Tiempo máximo de espera de la API de reembolsos, en segundos. */
     public const REFUND_TIMEOUT_SECONDS = 10;
+
+    /** Tiempo máximo de espera de la consulta de transacciones, en segundos. */
+    public const TRANSACTION_TIMEOUT_SECONDS = 10;
 
     /** Estados de pedido usados en la transición del webhook. */
     private const ORDER_PENDING = 'pendiente_de_pago';
@@ -483,15 +487,19 @@ class WompiService
      * un evento duplicado o tardío no reemplaza la transacción original.
      *
      * APPROVED pasa de pendiente_de_pago a pagado (el stock ya estaba reservado).
-     * DECLINED/ERROR/VOIDED/EXPIRED pasa de pendiente_de_pago a cancelado y
-     * restaura el stock una sola vez. Cualquier otro estado o transición desde
-     * un estado ya resuelto se ignora, así los eventos duplicados o fuera de
-     * orden no vuelven a descontar ni restaurar stock.
+     * Un APPROVED que llega sobre un pedido ya cancelado se marca como pago
+     * huérfano: el dinero se cobró, el pedido no revive y el admin recibe la
+     * alerta para reembolsar a mano. Un APPROVED sobre un pedido ya reembolsado
+     * se ignora (el dinero ya se devolvió). DECLINED/ERROR/VOIDED/EXPIRED pasa
+     * de pendiente_de_pago a cancelado y restaura el stock una sola vez.
+     * Cualquier otro estado o transición desde un estado ya resuelto se ignora,
+     * así los eventos duplicados o fuera de orden no vuelven a descontar ni
+     * restaurar stock.
      *
      * El tercer parámetro permite pasar el id de la transacción de forma
      * explícita; si se omite se usa el último recordado por `verifyEventAmount`.
      *
-     * @return string 'approved' | 'cancelled' | 'ignored' | 'not_found'
+     * @return string 'approved' | 'orphaned' | 'cancelled' | 'ignored' | 'not_found'
      */
     public function applyTransactionStatus(Order $order, ?string $status, ?string $transactionId = null): string
     {
@@ -513,6 +521,25 @@ class WompiService
                     $locked->save();
 
                     return 'approved';
+                }
+
+                if ($locked->status === self::ORDER_CANCELLED) {
+                    // Un pago aprobado sobre un pedido cerrado se cobró de
+                    // verdad: nunca se ignora en silencio. La marca es única
+                    // (el primer evento conserva la hora) y no revive el pedido
+                    // ni vuelve a restaurar stock.
+                    if ($locked->payment_orphaned_at === null) {
+                        $locked->payment_orphaned_at = now();
+                        $locked->save();
+
+                        Log::critical('Pago Wompi aprobado sobre un pedido cancelado: requiere reembolso manual.', [
+                            'order' => $locked->code,
+                            'transaction_id' => $locked->wompi_transaction_id,
+                            'total' => $locked->total,
+                        ]);
+                    }
+
+                    return 'orphaned';
                 }
 
                 return 'ignored';
@@ -629,8 +656,10 @@ class WompiService
      *
      * - APPROVED: un pedido pagado pasa a `reembolsado`, se guarda
      *   `wompi_refund_id` (si viene), se marca `refund_status = approved` y se
-     *   restaura el stock una sola vez bajo `lockForUpdate`. No exige id porque
-     *   la conciliación por transacción no lo conoce.
+     *   restaura el stock una sola vez bajo `lockForUpdate`. Un pago huérfano
+     *   (cancelado por TTL con el pago aprobado después) también se reembolsa,
+     *   pero sin restaurar stock otra vez: ya volvió al inventario al cancelar.
+     *   No exige id porque la conciliación por transacción no lo conoce.
      * - PENDING: deja el pedido pagado, guarda el id si viene y mantiene
      *   `refund_status = pending`.
      * - DECLINED/ERROR/CANCELLED: deja el pedido pagado, registra
@@ -655,10 +684,11 @@ class WompiService
             }
 
             if ($status === self::REFUND_STATUS_APPROVED) {
-                // Solo un pedido pagado se reembolsa: ya reembolsado, cancelado
-                // o aún pendiente de pago no restaura stock. Esta comprobación
-                // es la que hace idempotente un evento duplicado.
-                if ($locked->status !== self::ORDER_PAID) {
+                // Solo un pedido pagado o un pago huérfano se reembolsan: ya
+                // reembolsado, aún pendiente de pago o cancelado sin pago
+                // aprobado no mueven stock. Esta comprobación es la que hace
+                // idempotente un evento duplicado.
+                if ($locked->status !== self::ORDER_PAID && ! $this->isOrphanedCancelled($locked)) {
                     return 'ignored';
                 }
 
@@ -668,18 +698,24 @@ class WompiService
                     $locked->wompi_refund_id = $refundId;
                 }
 
+                $isOrphan = $this->isOrphanedCancelled($locked);
+
                 $locked->status = self::ORDER_REFUNDED;
                 $locked->refund_status = RefundStatus::APPROVED;
                 $locked->refund_error = null;
                 $locked->save();
 
-                $this->restoreStock($locked);
+                // El stock de un pago huérfano ya se devolvió al cancelar por
+                // TTL: restaurarlo otra vez duplicaría el inventario.
+                if (! $isOrphan) {
+                    $this->restoreStock($locked);
+                }
 
                 return 'refunded';
             }
 
             if ($status === self::REFUND_STATUS_PENDING) {
-                if ($locked->status !== self::ORDER_PAID) {
+                if ($locked->status !== self::ORDER_PAID && ! $this->isOrphanedCancelled($locked)) {
                     return 'ignored';
                 }
 
@@ -702,7 +738,8 @@ class WompiService
                 self::REFUND_STATUS_ERROR,
                 self::REFUND_STATUS_CANCELLED,
             ], true)) {
-                if ($locked->status !== self::ORDER_PAID || RefundStatus::isApproved($locked->refund_status)) {
+                if (($locked->status !== self::ORDER_PAID && ! $this->isOrphanedCancelled($locked))
+                    || RefundStatus::isApproved($locked->refund_status)) {
                     return 'ignored';
                 }
 
@@ -1065,9 +1102,10 @@ class WompiService
      * Solo considera `payment_method = wompi` con `status = pendiente_de_pago` y
      * `created_at` igual o anterior al umbral: la contraentrega y cualquier pedido
      * ya pagado, cancelado o en un estado posterior quedan fuera. Cada pedido se
-     * cancela con `cancelPendingOrder`, que bloquea la fila y restaura el stock
-     * una sola vez, así que repetir la ejecución no duplica stock. Los pedidos sin
-     * items (o con items cuyo producto ya no existe) se cierran sin romper el lote.
+     * cierra con `expirePendingOrder`, que consulta Wompi cuando hay transaction
+     * id, bloquea la fila y restaura el stock una sola vez, así que repetir la
+     * ejecución no duplica stock. Los pedidos sin items (o con items cuyo
+     * producto ya no existe) se cierran sin romper el lote.
      *
      * @return int número de pedidos cerrados en esta pasada
      */
@@ -1083,13 +1121,79 @@ class WompiService
             ->orderBy('id')
             ->chunkById(100, function ($orders) use (&$expired): void {
                 foreach ($orders as $order) {
-                    if ($this->cancelPendingOrder($order) === 'cancelled') {
+                    if ($this->expirePendingOrder($order)) {
                         $expired++;
                     }
                 }
             });
 
         return $expired;
+    }
+
+    /**
+     * Cierra un pedido vencido solo cuando hay certeza de que no se pagó.
+     *
+     * Si el pedido guardó un transaction id, se consulta el estado real en
+     * Wompi: APPROVED aplica el pago (el pedido no se cancela), PENDING o un
+     * fallo final permiten cancelar, y un error de consulta o un estado
+     * desconocido dejan el pedido pendiente para el siguiente ciclo. Cancelar a
+     * ciegas podría convertir un pago aprobado en un huérfano evitable.
+     */
+    private function expirePendingOrder(Order $order): bool
+    {
+        $transactionId = $order->wompi_transaction_id;
+
+        if (is_string($transactionId) && $transactionId !== '') {
+            $status = $this->transactionStatus($transactionId);
+
+            if ($status === null) {
+                return false;
+            }
+
+            if ($status === self::STATUS_APPROVED) {
+                $this->applyTransactionStatus($order, self::STATUS_APPROVED, $transactionId);
+
+                return false;
+            }
+
+            if ($status !== 'PENDING' && ! in_array($status, self::STATUS_CANCELLED, true)) {
+                return false;
+            }
+        }
+
+        return $this->cancelPendingOrder($order) === 'cancelled';
+    }
+
+    /**
+     * Estado real de una transacción en Wompi, o null si no se pudo consultar.
+     *
+     * La API de pagos solo permite consultar por transaction id (no por
+     * referencia), así que esto aplica a pedidos que ya guardaron el id desde un
+     * evento previo. Un fallo de red, una respuesta no exitosa o un payload sin
+     * estado devuelven null: el llamador no debe cancelar sin certeza.
+     */
+    public function transactionStatus(string $transactionId): ?string
+    {
+        if ($this->privateKey() === '') {
+            return null;
+        }
+
+        try {
+            $response = Http::withToken($this->privateKey())
+                ->timeout(self::TRANSACTION_TIMEOUT_SECONDS)
+                ->acceptJson()
+                ->get($this->apiUrl().'/transactions/'.rawurlencode($transactionId));
+        } catch (ConnectionException) {
+            return null;
+        }
+
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $status = $response->json('data.status');
+
+        return is_string($status) && $status !== '' ? strtoupper($status) : null;
     }
 
     /**
@@ -1117,6 +1221,14 @@ class WompiService
     private function hasWompiRefundId(Order $order): bool
     {
         return is_string($order->wompi_refund_id) && $order->wompi_refund_id !== '';
+    }
+
+    /**
+     * ¿Es un pedido cancelado por TTL cuyo pago Wompi se aprobó después?
+     */
+    private function isOrphanedCancelled(Order $order): bool
+    {
+        return $order->status === self::ORDER_CANCELLED && $order->payment_orphaned_at !== null;
     }
 
     /**
