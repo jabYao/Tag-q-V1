@@ -127,6 +127,9 @@
                                 <span class="admin-status-dot" aria-hidden="true"></span>
                                 {{ $statusLabels[$order->status] ?? $order->status }}
                             </span>
+                            @if($order->isPaymentOrphaned())
+                                <span class="admin-stamp admin-stamp--orphan">Pago huérfano</span>
+                            @endif
                         </td>
                         <td class="admin-total">$ {{ number_format($order->total, 0, ',', '.') }}</td>
                         <td class="admin-payment">{{ $order->payment_method ?? '—' }}</td>

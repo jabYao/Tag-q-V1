@@ -79,12 +79,13 @@ class OrderCancellationService
     /**
      * ¿El panel ofrece el botón de reembolsar para este pedido?
      *
-     * Solo un pedido pagado con Wompi, con transacción registrada y sin un
-     * reembolso en curso o aprobado. Un estado final fallido permite reintentar.
+     * Un pedido pagado con Wompi o un pago huérfano (cancelado por TTL con el
+     * pago aprobado después), con transacción registrada y sin un reembolso en
+     * curso o aprobado. Un estado final fallido permite reintentar.
      */
     public function canRefund(Order $order): bool
     {
-        return (string) $order->status === self::ORDER_PAID
+        return $this->isRefundable($order)
             && $this->isWompi($order)
             && $this->hasTransactionId($order)
             && ! $this->hasRefundId($order)
@@ -150,9 +151,9 @@ class OrderCancellationService
      * Solicita un reembolso total a Wompi sin bloquear una transacción durante
      * la llamada HTTP.
      *
-     * @throws \RuntimeException si el pedido no es un pago Wompi pagado, ya tiene
-     *                           un reembolso en curso o aprobado, o no tiene
-     *                           transaction id
+     * @throws \RuntimeException si el pedido no es un pago Wompi pagado ni un
+     *                           pago huérfano, ya tiene un reembolso en curso o
+     *                           aprobado, o no tiene transaction id
      */
     public function refund(Order $order, ?string $reason = null): Order
     {
@@ -177,7 +178,7 @@ class OrderCancellationService
         $snapshot = Order::find($order->getKey());
 
         if (! $snapshot
-            || (string) $snapshot->status !== self::ORDER_PAID
+            || ! $this->isRefundable($snapshot)
             || ! RefundStatus::isPending($snapshot->refund_status)
             || ! $this->hasTransactionId($snapshot)) {
             return null;
@@ -220,9 +221,9 @@ class OrderCancellationService
             $locked = $this->lock($order);
             $status = (string) $locked->status;
 
-            if ($status !== self::ORDER_PAID) {
+            if (! $this->isRefundable($locked)) {
                 throw new \RuntimeException(
-                    'Solo se puede reembolsar un pedido pagado. Estado actual: «'.$status.'».'
+                    'Solo se puede reembolsar un pedido pagado o un pago huérfano con el pago aprobado. Estado actual: «'.$status.'».'
                 );
             }
 
@@ -314,7 +315,7 @@ class OrderCancellationService
         return DB::transaction(function () use ($order, $result): Order {
             $locked = $this->lock($order);
 
-            if ((string) $locked->status !== self::ORDER_PAID) {
+            if (! $this->isRefundable($locked)) {
                 return $locked;
             }
 
@@ -339,7 +340,7 @@ class OrderCancellationService
         return DB::transaction(function () use ($order, $status, $message): Order {
             $locked = $this->lock($order);
 
-            if ((string) $locked->status !== self::ORDER_PAID) {
+            if (! $this->isRefundable($locked)) {
                 return $locked;
             }
 
@@ -405,6 +406,23 @@ class OrderCancellationService
     private function isWompi(Order $order): bool
     {
         return (string) $order->payment_method === CheckoutService::WOMPI_PAYMENT_METHOD;
+    }
+
+    /**
+     * ¿El pedido admite un reembolso Wompi?
+     *
+     * Un pedido pagado es el caso normal. Un pago huérfano (cancelado por TTL
+     * con un APPROVED tardío) también: el dinero se cobró y el stock ya volvió
+     * al inventario, así que se reembolsa sin restaurarlo otra vez.
+     */
+    private function isRefundable(Order $order): bool
+    {
+        if ((string) $order->status === self::ORDER_PAID) {
+            return true;
+        }
+
+        return (string) $order->status === self::ORDER_CANCELLED
+            && $order->payment_orphaned_at !== null;
     }
 
     private function hasTransactionId(Order $order): bool

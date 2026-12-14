@@ -249,7 +249,7 @@ class ExpirePendingWompiOrdersTest extends TestCase
         $this->assertSame(4, $strippedProduct->fresh()->stock, 'Sin items no hay stock que restaurar');
     }
 
-    public function test_triangulate_webhook_posterior_al_cierre_queda_ignorado(): void
+    public function test_triangulate_webhook_aprobado_posterior_al_cierre_marca_pago_huerfano(): void
     {
         $product = $this->product(['stock' => 5]);
         $order = $this->order($product, quantity: 2, minutesAgo: 45);
@@ -259,15 +259,18 @@ class ExpirePendingWompiOrdersTest extends TestCase
             ->assertSuccessful();
 
         // La ruta segura es la misma que usa el webhook: un evento aprobado que
-        // llega tarde no revive el pedido, y un rechazo duplicado no vuelve a
-        // sumar stock (el pedido ya no está pendiente_de_pago).
+        // llega tarde no revive el pedido, pero tampoco se ignora en silencio:
+        // queda marcado como pago huérfano para reembolso manual. Un rechazo
+        // duplicado no vuelve a sumar stock (el pedido ya no está pendiente).
         $wompi = app(WompiService::class);
 
-        $this->assertSame('ignored', $wompi->applyTransactionStatus($order, 'APPROVED'));
+        $this->assertSame('orphaned', $wompi->applyTransactionStatus($order, 'APPROVED'));
         $this->assertSame('ignored', $wompi->applyTransactionStatus($order, 'DECLINED'));
         $this->assertSame('ignored', $wompi->cancelPendingOrder($order));
 
-        $this->assertSame('cancelado', $order->fresh()->status);
+        $order->refresh();
+        $this->assertSame('cancelado', $order->status);
+        $this->assertNotNull($order->payment_orphaned_at, 'El pago aprobado tardío queda marcado, no ignorado');
         $this->assertSame(5, $product->fresh()->stock, 'El cierre ya había devuelto el stock una sola vez');
     }
 

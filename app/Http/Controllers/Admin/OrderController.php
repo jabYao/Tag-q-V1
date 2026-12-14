@@ -255,9 +255,13 @@ class OrderController extends Controller
         }
 
         if (RefundStatus::isPending($updated->refund_status)) {
+            $message = (string) $updated->status === 'cancelado'
+                ? 'Solicitud de reembolso enviada a Wompi. El pago huérfano sigue registrado mientras Wompi confirma.'
+                : 'Solicitud de reembolso enviada a Wompi. El pedido sigue pagado mientras Wompi confirma.';
+
             return redirect()
                 ->route('admin.orders.show', $order)
-                ->with('success', 'Solicitud de reembolso enviada a Wompi. El pedido sigue pagado mientras Wompi confirma.');
+                ->with('success', $message);
         }
 
         return redirect()
