@@ -20,9 +20,11 @@ use Tests\TestCase;
  * y libera el stock reservado.
  *
  * Solo toca `payment_method = contraentrega` + `status = pendiente_de_pago` +
- * `advance_confirmed_at IS NULL`: Wompi, los pedidos con abono confirmado y los
- * estados posteriores quedan intactos. La cancelación usa el mismo servicio
- * transaccional que el panel, así que repetir la ejecución no duplica stock.
+ * abono de envío pendiente (`shipping_cost > 0`) + `advance_confirmed_at IS
+ * NULL`: Wompi, los pedidos con abono confirmado, los de envío gratis (sin
+ * abono que confirmar) y los estados posteriores quedan intactos. La
+ * cancelación usa el mismo servicio transaccional que el panel, así que repetir
+ * la ejecución no duplica stock.
  */
 #[Group('critical')]
 #[Group('stock')]
@@ -66,6 +68,9 @@ class ExpireContraentregaOrdersTest extends TestCase
      * Pedido tal como queda tras el checkout: el stock ya está reservado
      * (descontado) y `created_at` se retrasa `$minutesAgo` minutos para simular
      * el tiempo que lleva esperando el abono.
+     *
+     * `$shippingCost` > 0 modela un pedido con abono de envío pendiente; 0 es un
+     * pedido con envío gratis, que no tiene abono que confirmar.
      */
     private function order(
         Product $product,
@@ -74,10 +79,11 @@ class ExpireContraentregaOrdersTest extends TestCase
         string $status = 'pendiente_de_pago',
         string $paymentMethod = CheckoutService::PAYMENT_METHOD,
         bool $advanceConfirmed = false,
+        int $shippingCost = 30000,
     ): Order {
         $product->decrement('stock', $quantity);
 
-        $order = $this->newOrder($status, $paymentMethod, $advanceConfirmed);
+        $order = $this->newOrder($status, $paymentMethod, $advanceConfirmed, $shippingCost);
 
         $order->items()->create([
             'product_id' => $product->id,
@@ -95,20 +101,24 @@ class ExpireContraentregaOrdersTest extends TestCase
      */
     private function orderWithoutItems(int $minutesAgo): Order
     {
-        $order = $this->newOrder('pendiente_de_pago', CheckoutService::PAYMENT_METHOD, false);
+        $order = $this->newOrder('pendiente_de_pago', CheckoutService::PAYMENT_METHOD, false, 30000);
 
         $this->age($order, $minutesAgo);
 
         return $order;
     }
 
-    private function newOrder(string $status, string $paymentMethod, bool $advanceConfirmed): Order
-    {
+    private function newOrder(
+        string $status,
+        string $paymentMethod,
+        bool $advanceConfirmed,
+        int $shippingCost = 30000,
+    ): Order {
         return Order::create([
             'code' => 'TAG-'.Str::upper(Str::random(8)),
             'status' => $status,
             'total' => 1290000,
-            'shipping_cost' => 0,
+            'shipping_cost' => $shippingCost,
             'payment_method' => $paymentMethod,
             'shipping_address' => ['nombre' => 'Ana Pérez'],
             'advance_confirmed_at' => $advanceConfirmed ? now() : null,
@@ -196,6 +206,24 @@ class ExpireContraentregaOrdersTest extends TestCase
             ->assertSuccessful();
 
         $this->assertSame('pendiente_de_pago', $order->fresh()->status, 'El abono confirmado protege el pedido');
+        $this->assertSame(3, $product->fresh()->stock);
+    }
+
+    public function test_pedido_con_envio_gratis_no_se_cancela(): void
+    {
+        $product = $this->product(['stock' => 5]);
+        $order = $this->order(
+            $product,
+            quantity: 2,
+            minutesAgo: self::TTL_MINUTES + 60,
+            shippingCost: 0,
+        );
+
+        $this->artisan('orders:expire-contraentrega-pending')
+            ->expectsOutputToContain('Pedidos contraentrega pendientes expirados: 0')
+            ->assertSuccessful();
+
+        $this->assertSame('pendiente_de_pago', $order->fresh()->status, 'Sin abono que confirmar no hay abandono por medir');
         $this->assertSame(3, $product->fresh()->stock);
     }
 

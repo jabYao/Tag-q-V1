@@ -7,7 +7,7 @@
 
 ## Specs
 
-**S1 (P2-04) — Contraentrega abandonada.** Decisión del dueño (2026-12-15): TTL 48 h con cancelación y restock. Cancelar automáticamente pedidos `payment_method = contraentrega`, `status = pendiente_de_pago`, `created_at <= now() - 48 h` y `advance_confirmed_at IS NULL`; restaurar stock una sola vez con el servicio de cancelación; no tocar Wompi, pedidos con abono confirmado, estados posteriores ni pedidos recientes. Comando programado e idempotente, sin llamadas HTTP. Test: pedido de 49 h sin abono → cancelado + stock restaurado; con abono confirmado → intacto; de 47 h → intacto; Wompi → intacto; repetir el comando no duplica stock.
+**S1 (P2-04) — Contraentrega abandonada.** Decisión del dueño (2026-12-15): TTL 48 h con cancelación y restock. Cancelar automáticamente pedidos `payment_method = contraentrega`, `status = pendiente_de_pago`, con abono de envío pendiente (`shipping_cost > 0`), `created_at <= now() - 48 h` y `advance_confirmed_at IS NULL`; restaurar stock una sola vez con el servicio de cancelación; no tocar Wompi, pedidos con abono confirmado, pedidos con envío gratis (no tienen abono que confirmar), estados posteriores ni pedidos recientes. Comando programado e idempotente, sin llamadas HTTP. Test: pedido de 49 h sin abono → cancelado + stock restaurado; con abono confirmado → intacto; de 47 h → intacto; Wompi → intacto; envío gratis → intacto; repetir el comando no duplica stock.
 
 **S2 (P2-05) — Checkout idempotente.** Un intento de checkout no puede crear dos pedidos ni descontar stock dos veces. Guard de concurrencia por sesión/carrito, token de intento consumido tras el éxito (replay rechazado) y botón deshabilitado con `wire:loading.attr="disabled"`. Test: dos confirmaciones del mismo intento crean un solo pedido; el replay tras éxito recibe error; el marcado incluye el atributo; la suite existente de checkout sigue verde.
 
@@ -25,7 +25,7 @@
 
 | ID | Hallazgo | Ruta | Estado |
 |---|---|---|---|
-| T1 | P2-04 | inline | hecho — `1e49d69`, 9/9 focal, suite 787/787 |
+| T1 | P2-04 | inline | hecho — `1e49d69` + refinamiento, 16 tests focales, suite 794/794 |
 | T2 | P2-05 | inline | pendiente |
 | T3 | P2-06 | inline | pendiente |
 | T4 | P2-09 | inline | pendiente |
@@ -42,3 +42,7 @@
 **L3 — Exploración (2026-12-15):** base `origin/main` `f6d7f3c`, suite 778/778. Versiones instaladas: Laravel 13.33.0, Livewire 4.4.6, Symfony 8.1.7/8.1.6, Guzzle 7.15.5, Vite 8.3.1. `composer audit` reporta avisos en Laravel, Livewire, Symfony, Guzzle, Carbon, commonmark y Pint; `npm audit` reporta `ws` alto y Vite. La URL de «Niños» sigue en 404; `pink-dial.jpg` (Loto Kids Rosa) responde 200 y se usa como reemplazo. `POST /register` sigue sin throttle; `OrderStatusService::transition` sigue sin lock; no hay `TrustHosts` ni `forceRootUrl`.
 
 **L4 — T1 cerrado (2026-12-15):** RED observado en `tests/Feature/ExpireContraentregaOrdersTest.php` (8 errores por comando inexistente + 1 fallo de schedule), luego GREEN 9/9 y suite completa 787/787 (6.289 aserciones). Implementado: `services.contraentrega.pending_ttl_hours` (default 48), `OrderCancellationService::expireContraentregaPending()` con revalidación bajo lock (contraentrega + pendiente + sin abono), comando `orders:expire-contraentrega-pending` y schedule `hourly()->withoutOverlapping()`. Commit `1e49d69`.
+
+**L5 — Verificación independiente de T1 (2026-12-15):** veredicto `pass with advisories`, sin blockers. Reprodujo RED en baseline, 9/9 focal, 787/787 suite, borde 48 h exacto, 120 pedidos por chunks, filas protegidas byte-idénticas y `withoutOverlapping`. Advertencia real: los pedidos contraentrega con envío gratis (subtotal ≥ 500.000) no tienen abono que confirmar y el admin no puede confirmarlo (`shipping_cost > 0`); con el filtro original se habrían cancelado a las 48 h pedidos legítimos. Decisión de implementación: el lote usa el predicado canónico `Order::requiresAdvance()` (contraentrega + `shipping_cost > 0`); los pedidos con envío gratis quedan fuera del TTL. Se añadió el test de regresión del verificador (`ExpireContraentregaOrdersRegressionTest`, 6 tests) adaptado a la cohorte con abono. Advertencias cosméticas corregidas: docblock huérfano de `markCancelled`.
+
+**L6 — T1 refinado (2026-12-15):** focal 10/10 + regresión 6/6, suite completa 794/794 (6.325 aserciones). Commit de refinamiento y regresión pendiente de registrar.

@@ -15,9 +15,10 @@ use Illuminate\Console\Command;
  * confirmado y libera su stock.
  *
  * Solo afecta `payment_method = contraentrega` + `status = pendiente_de_pago` +
- * `advance_confirmed_at IS NULL`: Wompi tiene su propia TTL, y un abono
- * confirmado protege el pedido. La cancelación es transaccional e idempotente,
- * así que repetir la ejecución no duplica stock.
+ * abono de envío pendiente (`shipping_cost > 0`) + `advance_confirmed_at IS
+ * NULL`: Wompi tiene su propia TTL, un abono confirmado protege el pedido y un
+ * pedido con envío gratis no tiene abono que confirmar. La cancelación es
+ * transaccional e idempotente, así que repetir la ejecución no duplica stock.
  *
  * Se programa cada hora en `routes/console.php` y es seguro ejecutarlo a mano.
  * No hace llamadas de red.

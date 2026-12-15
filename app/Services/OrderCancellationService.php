@@ -134,9 +134,11 @@ class OrderCancellationService
      * Un pedido contraentrega reserva stock desde el checkout; si el cliente
      * nunca confirma el abono, el inventario queda bloqueado para siempre. El
      * lote solo toca `payment_method = contraentrega` + `status =
-     * pendiente_de_pago` + `advance_confirmed_at IS NULL` más antiguos que la
-     * TTL configurada. La cancelación revalida esas condiciones bajo lock, así
-     * que un abono confirmado entre la selección y el cierre protege el pedido.
+     * pendiente_de_pago` + abono de envío pendiente (`shipping_cost > 0`) +
+     * `advance_confirmed_at IS NULL` más antiguos que la TTL configurada. La
+     * cancelación revalida esas condiciones bajo lock, así que un abono
+     * confirmado entre la selección y el cierre protege el pedido. Un pedido
+     * con envío gratis no tiene abono que confirmar: queda fuera del lote.
      */
     public function expireContraentregaPending(): int
     {
@@ -146,6 +148,7 @@ class OrderCancellationService
         Order::query()
             ->where('payment_method', CheckoutService::PAYMENT_METHOD)
             ->where('status', self::ORDER_PENDING)
+            ->where('shipping_cost', '>', 0)
             ->whereNull('advance_confirmed_at')
             ->where('created_at', '<=', $threshold)
             ->orderBy('id')
@@ -384,9 +387,6 @@ class OrderCancellationService
     */
 
     /**
-     * Marca el pedido bloqueado como `cancelado` y devuelve su stock al inventario.
-     */
-    /**
      * Cierre atómico de un pedido abandonado: revalida bajo lock que siga sin
      * abono confirmado y en `pendiente_de_pago` antes de cancelar y restockear.
      */
@@ -397,7 +397,8 @@ class OrderCancellationService
 
             if ((string) $locked->payment_method !== CheckoutService::PAYMENT_METHOD
                 || (string) $locked->status !== self::ORDER_PENDING
-                || $locked->advance_confirmed_at !== null) {
+                || ! $locked->requiresAdvance()
+                || $locked->hasConfirmedAdvance()) {
                 return false;
             }
 
@@ -407,6 +408,9 @@ class OrderCancellationService
         });
     }
 
+    /**
+     * Marca el pedido bloqueado como `cancelado` y devuelve su stock al inventario.
+     */
     private function markCancelled(Order $locked): Order
     {
         $locked->status = self::ORDER_CANCELLED;
