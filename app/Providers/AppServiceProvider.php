@@ -52,10 +52,16 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('register', function (Request $request): array {
             $limits = [Limit::perHour(5)->by('ip:'.$request->ip())];
 
-            $email = Str::lower(trim((string) $request->input('email')));
+            // Un input con forma de array no es un correo: se ignora la clave
+            // por correo en vez de fallar con "Array to string conversion".
+            $email = $request->input('email');
 
-            if ($email !== '') {
-                $limits[] = Limit::perHour(5)->by('email:'.$email);
+            if (is_string($email)) {
+                $email = Str::lower(trim($email));
+
+                if ($email !== '') {
+                    $limits[] = Limit::perHour(5)->by('email:'.$email);
+                }
             }
 
             return $limits;

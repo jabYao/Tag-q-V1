@@ -209,7 +209,15 @@ class RegistrationController extends Controller
      */
     private function isHoneypotTripped(Request $request): bool
     {
-        return trim((string) $request->input('website', '')) !== '';
+        $website = $request->input('website', '');
+
+        // Un valor con forma de array solo puede venir de un bot: se descarta
+        // como honeypot lleno en vez de fallar al convertirlo a string.
+        if (! is_string($website)) {
+            return $website !== null;
+        }
+
+        return trim($website) !== '';
     }
 
     /**
