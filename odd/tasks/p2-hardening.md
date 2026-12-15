@@ -26,7 +26,7 @@
 | ID | Hallazgo | Ruta | Estado |
 |---|---|---|---|
 | T1 | P2-04 | inline | hecho — `1e49d69` + refinamiento, 16 tests focales, suite 794/794 |
-| T2 | P2-05 | inline | hecho — 7 focal, suite 801/801 |
+| T2 | P2-05 | inline | hecho — `64d3dd1`, 7+3 focal, suite 804/804 |
 | T3 | P2-06 | inline | pendiente |
 | T4 | P2-09 | inline | pendiente |
 | T5 | P2-19 | inline | pendiente |
@@ -47,4 +47,6 @@
 
 **L6 — T1 refinado (2026-12-15):** focal 10/10 + regresión 6/6, suite completa 794/794 (6.325 aserciones). Commit de refinamiento y regresión: `d78e264`.
 
-**L7 — T2 cerrado (2026-12-15):** RED con 5 fallos en `tests/Feature/CheckoutIdempotencyTest.php` (mismo token crea dos pedidos, columna ausente, token inválido ignorado, token de sesión ausente, botón sin atributo), GREEN 7/7. Implementado: migración `orders.checkout_token` uuid nullable con índice único, token de intento en sesión (`checkout.attempt`), `CheckoutService::confirm/confirmWompi` aceptan la clave opcional y devuelven el pedido existente (fast path + re-chequeo tras los locks + captura de la violación 23505), rotación del token tras el éxito, correo solo para el pedido recién creado (`wasRecentlyCreated`) y botón con `wire:loading.attr="disabled"`. Suite completa 801/801 (6.353 aserciones). Pendiente: verificación independiente y hash del commit.
+**L7 — T2 cerrado (2026-12-15):** RED con 5 fallos en `tests/Feature/CheckoutIdempotencyTest.php` (mismo token crea dos pedidos, columna ausente, token inválido ignorado, token de sesión ausente, botón sin atributo), GREEN 7/7. Implementado: migración `orders.checkout_token` uuid nullable con índice único, token de intento en sesión (`checkout.attempt`), `CheckoutService::confirm/confirmWompi` aceptan la clave opcional y devuelven el pedido existente (fast path + re-chequeo tras los locks + captura de la violación 23505), rotación del token tras el éxito, correo solo para el pedido recién creado (`wasRecentlyCreated`) y botón con `wire:loading.attr="disabled"`. Suite completa 801/801 (6.353 aserciones). Commit: `64d3dd1`.
+
+**L8 — Verificación independiente de T2 (2026-12-15):** veredicto `pass`, sin blockers ni advertencias. Reprodujo RED en baseline (5 fallos), 7/7 focal, `CheckoutTest` 18/18, `WompiPaymentTest` 40/40, `OrderTransactionalEmailsTest` 29/29 y suite 801/801. Probó la carrera real con dos procesos: mismo carrito y token → un solo pedido y un solo descuento; productos distintos con el mismo token → un ganador y el perdedor sin tocar stock; camino 23505 determinista devuelve el ganador y revierte la transacción perdedora (stock y carrito intactos); duplicado no reenvía correo; replay con token viejo y carrito repuesto devuelve el pedido existente; rotación de token y atributos del botón verificados. Se añadió su regresión (`CheckoutIdempotencyVerifierRegressionTest`, 3 tests). Suite completa 804/804 (6.375 aserciones).
