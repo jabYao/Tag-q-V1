@@ -19,6 +19,19 @@
                 <form method="POST" action="{{ route('register.store') }}" class="auth-form">
                     @csrf
 
+                    {{-- Honeypot: invisible para personas; si un bot lo rellena, el servidor descarta el envío. --}}
+                    <div class="hidden" aria-hidden="true">
+                        <label for="website">Sitio web</label>
+                        <input
+                            id="website"
+                            type="text"
+                            name="website"
+                            tabindex="-1"
+                            autocomplete="off"
+                            aria-hidden="true"
+                        >
+                    </div>
+
                     <div class="auth-field">
                         <label for="name" class="auth-label">Nombre completo</label>
                         <input

@@ -3,7 +3,11 @@
 namespace App\Providers;
 
 use Cloudinary\Configuration\Configuration;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Support\Str;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -20,6 +24,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        $this->configureRateLimiting();
+
         $url = config('cloudinary.url');
         if ($url) {
             Configuration::instance($url);
@@ -33,5 +39,26 @@ class AppServiceProvider extends ServiceProvider
                 'url' => ['secure' => true],
             ]);
         }
+    }
+
+    /**
+     * Limitadores con nombre usados por las rutas.
+     */
+    private function configureRateLimiting(): void
+    {
+        // Registro público: 5 solicitudes por hora por IP y 5 por hora por
+        // correo. Frena el bombardeo de correos de verificación (cuota de
+        // Resend) y la sobrescritura repetida del pendiente de un correo ajeno.
+        RateLimiter::for('register', function (Request $request): array {
+            $limits = [Limit::perHour(5)->by('ip:'.$request->ip())];
+
+            $email = Str::lower(trim((string) $request->input('email')));
+
+            if ($email !== '') {
+                $limits[] = Limit::perHour(5)->by('email:'.$email);
+            }
+
+            return $limits;
+        });
     }
 }

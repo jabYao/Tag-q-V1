@@ -61,7 +61,7 @@ Route::middleware('guest')->group(function () {
 
     // Registro público de clientes con verificación por código de correo.
     Route::get('/register', [RegistrationController::class, 'create'])->name('register');
-    Route::post('/register', [RegistrationController::class, 'store'])->name('register.store');
+    Route::post('/register', [RegistrationController::class, 'store'])->name('register.store')->middleware('throttle:register');
     Route::get('/register/verify', [RegistrationController::class, 'showVerify'])->name('register.verify');
     Route::post('/register/verify', [RegistrationController::class, 'verify'])->name('register.verify.submit');
     Route::post('/register/resend', [RegistrationController::class, 'resend'])->name('register.resend');
