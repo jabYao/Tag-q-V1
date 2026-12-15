@@ -10,6 +10,7 @@ use App\Services\WompiService;
 use App\Support\Legal;
 use App\Support\PaymentInstructions;
 use App\Support\ShippingPolicy;
+use Illuminate\Support\Str;
 use Livewire\Component;
 
 /**
@@ -65,6 +66,15 @@ class CheckoutForm extends Component
     /** Aceptación expresa de la política de privacidad. */
     public bool $acceptPrivacy = false;
 
+    /**
+     * Prepara el intento de checkout: garantiza un token de idempotencia en la
+     * sesión desde el primer render del formulario.
+     */
+    public function mount(): void
+    {
+        $this->attemptToken();
+    }
+
     protected function rules(): array
     {
         return [
@@ -118,6 +128,7 @@ class CheckoutForm extends Component
         $this->resetErrorBag();
 
         $validated = $this->validate();
+        $checkoutToken = $this->attemptToken();
 
         try {
             $order = app(CheckoutService::class)->confirm([
@@ -126,7 +137,7 @@ class CheckoutForm extends Component
                 'telefono' => $validated['telefono'],
                 'direccion' => $validated['direccion'],
                 'ciudad' => $validated['ciudad'],
-            ], $this->user(), $validated['acceptTerms'], $validated['acceptPrivacy']);
+            ], $this->user(), $validated['acceptTerms'], $validated['acceptPrivacy'], $checkoutToken);
         } catch (\RuntimeException $e) {
             $this->addError('cart', $e->getMessage());
 
@@ -137,7 +148,14 @@ class CheckoutForm extends Component
         $this->successTotal = (int) $order->total;
         $this->successAdvance = $order->advanceAmount();
         $this->successBalance = $order->balanceDue();
-        app(OrderNotificationService::class)->notifyCreated($order);
+
+        // Un duplicado del mismo intento devuelve el pedido ya creado: no se
+        // vuelve a notificar ni se reutiliza el token.
+        if ($order->wasRecentlyCreated) {
+            app(OrderNotificationService::class)->notifyCreated($order);
+        }
+
+        $this->rotateAttemptToken();
         $this->dispatch('cart-updated');
     }
 
@@ -160,6 +178,7 @@ class CheckoutForm extends Component
         $this->resetErrorBag();
 
         $validated = $this->validate();
+        $checkoutToken = $this->attemptToken();
 
         $wompi = app(WompiService::class);
 
@@ -172,7 +191,7 @@ class CheckoutForm extends Component
                 'telefono' => $validated['telefono'],
                 'direccion' => $validated['direccion'],
                 'ciudad' => $validated['ciudad'],
-            ], $this->user(), $validated['acceptTerms'], $validated['acceptPrivacy']);
+            ], $this->user(), $validated['acceptTerms'], $validated['acceptPrivacy'], $checkoutToken);
         } catch (\RuntimeException $e) {
             $this->addError('wompi', $e->getMessage());
 
@@ -180,7 +199,12 @@ class CheckoutForm extends Component
         }
 
         $this->orderCode = $order->code;
-        app(OrderNotificationService::class)->notifyCreated($order);
+        $this->rotateAttemptToken();
+
+        if ($order->wasRecentlyCreated) {
+            app(OrderNotificationService::class)->notifyCreated($order);
+        }
+
         $this->wompiPayload = $wompi->buildWidgetPayload($order);
         $this->wompiFallbackUrl = $wompi->buildWidgetFallbackUrl($order);
         $this->orderUrl = $wompi->publicOrderUrl($order);
@@ -211,5 +235,33 @@ class CheckoutForm extends Component
         $user = auth()->user();
 
         return $user instanceof User ? $user : null;
+    }
+
+    /**
+     * Token de idempotencia del intento de checkout, guardado en la sesión.
+     *
+     * Se lee en cada confirmación (no se guarda como propiedad pública) para
+     * que dos pestañas compartan el intento vigente y la rotación tras el
+     * éxito invalide el anterior.
+     */
+    private function attemptToken(): string
+    {
+        $token = session('checkout.attempt');
+
+        if (! is_string($token) || ! Str::isUuid($token)) {
+            $token = (string) Str::uuid();
+            session(['checkout.attempt' => $token]);
+        }
+
+        return $token;
+    }
+
+    /**
+     * Consume el intento actual: el próximo checkout usa un token nuevo y el
+     * pedido ya creado no se reutiliza.
+     */
+    private function rotateAttemptToken(): void
+    {
+        session(['checkout.attempt' => (string) Str::uuid()]);
     }
 }

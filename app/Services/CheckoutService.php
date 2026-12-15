@@ -7,6 +7,7 @@ use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
 use App\Support\ShippingPolicy;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
@@ -51,9 +52,9 @@ class CheckoutService
      *                           disponible, no hay stock suficiente o faltó la
      *                           aceptación de los documentos legales
      */
-    public function confirm(array $shipping, ?User $user = null, bool $acceptTerms = false, bool $acceptPrivacy = false): Order
+    public function confirm(array $shipping, ?User $user = null, bool $acceptTerms = false, bool $acceptPrivacy = false, ?string $idempotencyKey = null): Order
     {
-        return $this->createOrder($shipping, $user, self::PAYMENT_METHOD, $acceptTerms, $acceptPrivacy);
+        return $this->createOrder($shipping, $user, self::PAYMENT_METHOD, $acceptTerms, $acceptPrivacy, $idempotencyKey);
     }
 
     /**
@@ -69,9 +70,9 @@ class CheckoutService
      *                           disponible, no hay stock suficiente o faltó la
      *                           aceptación de los documentos legales
      */
-    public function confirmWompi(array $shipping, ?User $user = null, bool $acceptTerms = false, bool $acceptPrivacy = false): Order
+    public function confirmWompi(array $shipping, ?User $user = null, bool $acceptTerms = false, bool $acceptPrivacy = false, ?string $idempotencyKey = null): Order
     {
-        return $this->createOrder($shipping, $user, self::WOMPI_PAYMENT_METHOD, $acceptTerms, $acceptPrivacy);
+        return $this->createOrder($shipping, $user, self::WOMPI_PAYMENT_METHOD, $acceptTerms, $acceptPrivacy, $idempotencyKey);
     }
 
     /**
@@ -92,8 +93,55 @@ class CheckoutService
         string $paymentMethod,
         bool $acceptTerms,
         bool $acceptPrivacy,
+        ?string $idempotencyKey = null,
     ): Order {
-        return DB::transaction(function () use ($shipping, $user, $paymentMethod, $acceptTerms, $acceptPrivacy): Order {
+        $checkoutToken = $this->normalizeIdempotencyKey($idempotencyKey);
+
+        // Mismo intento ya confirmado: devolver su pedido sin tocar stock ni
+        // carrito (doble clic, reintento tras timeout, petición concurrente).
+        if ($checkoutToken !== null && ($existing = Order::where('checkout_token', $checkoutToken)->first())) {
+            return $existing;
+        }
+
+        try {
+            return $this->persistOrder($shipping, $user, $paymentMethod, $acceptTerms, $acceptPrivacy, $checkoutToken);
+        } catch (QueryException $e) {
+            // Dos peticiones del mismo intento pueden pasar el chequeo previo a
+            // la vez; el índice único decide y la perdedora devuelve el pedido
+            // que la ganadora acaba de confirmar.
+            if ($checkoutToken !== null && $this->isCheckoutTokenConflict($e)) {
+                $existing = Order::where('checkout_token', $checkoutToken)->first();
+
+                if ($existing) {
+                    return $existing;
+                }
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Transacción de creación del pedido para el método de pago indicado.
+     *
+     * El consentimiento se exige antes de crear el pedido: sin las dos
+     * aceptaciones no hay pedido, no se descuenta stock y no se guarda evidencia.
+     *
+     * @param  array{nombre: string, email: string, telefono: string, direccion: string, ciudad: string}  $shipping
+     *
+     * @throws \RuntimeException si el carrito está vacío, un producto ya no está
+     *                           disponible, no hay stock suficiente o faltó la
+     *                           aceptación de los documentos legales
+     */
+    private function persistOrder(
+        array $shipping,
+        ?User $user,
+        string $paymentMethod,
+        bool $acceptTerms,
+        bool $acceptPrivacy,
+        ?string $checkoutToken,
+    ): Order {
+        return DB::transaction(function () use ($shipping, $user, $paymentMethod, $acceptTerms, $acceptPrivacy, $checkoutToken): Order {
             $entries = $this->cartEntries($user);
 
             if ($entries === []) {
@@ -126,10 +174,17 @@ class CheckoutService
                 $total += $price * $quantity;
             }
 
+            // Otra petición del mismo intento pudo confirmar mientras esta
+            // esperaba el lock de los productos: devolver su pedido.
+            if ($checkoutToken !== null && ($existing = Order::where('checkout_token', $checkoutToken)->first())) {
+                return $existing;
+            }
+
             $shippingCost = ShippingPolicy::cost($total, $paymentMethod);
 
             $order = Order::create([
                 'code' => $this->generateCode(),
+                'checkout_token' => $checkoutToken,
                 'user_id' => $user?->id,
                 'status' => self::STATUS,
                 'total' => $total + $shippingCost,
@@ -162,6 +217,40 @@ class CheckoutService
 
             return $order;
         });
+    }
+
+    /**
+     * Normaliza el token de idempotencia del intento de checkout.
+     *
+     * El componente envía un UUID de sesión; un valor ausente desactiva la
+     * idempotencia (llamadas internas), y un valor malformado se rechaza antes
+     * de crear nada para no debilitar el guard.
+     */
+    private function normalizeIdempotencyKey(?string $key): ?string
+    {
+        if ($key === null) {
+            return null;
+        }
+
+        $key = trim($key);
+
+        if (! Str::isUuid($key)) {
+            throw new \RuntimeException('El intento de checkout no es válido. Recarga la página e inténtalo de nuevo.');
+        }
+
+        return $key;
+    }
+
+    /**
+     * ¿La excepción es la violación del índice único de `checkout_token`?
+     *
+     * PostgreSQL reporta SQLSTATE 23505; el nombre de la restricción aparece en
+     * el mensaje. Otras violaciones de unicidad se propagan sin tratar.
+     */
+    private function isCheckoutTokenConflict(QueryException $e): bool
+    {
+        return $e->getCode() === '23505'
+            && str_contains($e->getMessage(), 'checkout_token');
     }
 
     /**
