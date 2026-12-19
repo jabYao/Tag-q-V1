@@ -28,4 +28,29 @@ class ResetPasswordNotification extends ResetPassword
                 'expiresInMinutes' => $expiresInMinutes,
             ]);
     }
+
+    /**
+     * Construye el enlace sobre el host canónico de `APP_URL`.
+     *
+     * `url()`/`route()` toman esquema y host del request actual; con
+     * `trustProxies` confiando en cualquier proxy, un `X-Forwarded-Host`
+     * forjado metía ese host en el enlace y el token podía acabar en el
+     * servidor del atacante. El enlace se arma con `config('app.url')` y la
+     * ruta relativa del framework.
+     */
+    protected function resetUrl($notifiable)
+    {
+        if (static::$createUrlCallback) {
+            return call_user_func(static::$createUrlCallback, $notifiable, $this->token);
+        }
+
+        $path = route('password.reset', [
+            'token' => $this->token,
+            'email' => $notifiable->getEmailForPasswordReset(),
+        ], false);
+
+        $root = rtrim((string) config('app.url'), '/');
+
+        return $root === '' ? url($path) : $root.$path;
+    }
 }
