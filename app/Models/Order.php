@@ -11,6 +11,7 @@ class Order extends Model
 {
     protected $fillable = [
         'code',
+        'checkout_token',
         'user_id',
         'status',
         'total',

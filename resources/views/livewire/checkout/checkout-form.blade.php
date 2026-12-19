@@ -366,7 +366,7 @@
                         </p>
                     </fieldset>
 
-                    <button type="submit" class="mt-8 w-full {{ $primaryButtonClass }}">
+                    <button type="submit" wire:loading.attr="disabled" wire:target="confirm" class="mt-8 w-full {{ $primaryButtonClass }}">
                         Confirmar pedido
                     </button>
                 </form>
