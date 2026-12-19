@@ -71,4 +71,11 @@ return [
         'pending_ttl_minutes' => env('WOMPI_PENDING_TTL_MINUTES', 30),
     ],
 
+    'contraentrega' => [
+        // Horas que se espera el abono de un pedido contraentrega antes de
+        // cancelarlo y liberar su stock cuando el cliente no confirma (ver
+        // orders:expire-contraentrega-pending).
+        'pending_ttl_hours' => env('CONTRAENTREGA_PENDING_TTL_HOURS', 48),
+    ],
+
 ];

@@ -21,3 +21,10 @@ Schedule::command('orders:expire-wompi-pending')
 Schedule::command('orders:reconcile-refunds')
     ->everyTenMinutes()
     ->withoutOverlapping();
+
+// Pedidos contraentrega abandonados: si el cliente nunca confirma el abono, el
+// stock reservado en el checkout queda bloqueado. Se cancelan tras
+// CONTRAENTREGA_PENDING_TTL_HOURS (default 48) sin abono confirmado.
+Schedule::command('orders:expire-contraentrega-pending')
+    ->hourly()
+    ->withoutOverlapping();

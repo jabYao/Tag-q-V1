@@ -44,6 +44,11 @@ class OrderCancellationService
 
     private const ORDER_REFUNDED = 'reembolsado';
 
+    /** TTL por defecto de un pedido contraentrega sin abono confirmado. */
+    public const CONTRAENTREGA_TTL_DEFAULT_HOURS = 48;
+
+    private const CONTRAENTREGA_TTL_CONFIG = 'services.contraentrega.pending_ttl_hours';
+
     public function __construct(private WompiService $wompi) {}
 
     /**
@@ -121,6 +126,53 @@ class OrderCancellationService
 
             throw new \RuntimeException($this->notCancellableMessage($status));
         });
+    }
+
+    /**
+     * Cancela los pedidos contraentrega abandonados y devuelve cuántos cerró.
+     *
+     * Un pedido contraentrega reserva stock desde el checkout; si el cliente
+     * nunca confirma el abono, el inventario queda bloqueado para siempre. El
+     * lote solo toca `payment_method = contraentrega` + `status =
+     * pendiente_de_pago` + abono de envío pendiente (`shipping_cost > 0`) +
+     * `advance_confirmed_at IS NULL` más antiguos que la TTL configurada. La
+     * cancelación revalida esas condiciones bajo lock, así que un abono
+     * confirmado entre la selección y el cierre protege el pedido. Un pedido
+     * con envío gratis no tiene abono que confirmar: queda fuera del lote.
+     */
+    public function expireContraentregaPending(): int
+    {
+        $threshold = now()->subHours($this->contraentregaTtlHours());
+        $expired = 0;
+
+        Order::query()
+            ->where('payment_method', CheckoutService::PAYMENT_METHOD)
+            ->where('status', self::ORDER_PENDING)
+            ->where('shipping_cost', '>', 0)
+            ->whereNull('advance_confirmed_at')
+            ->where('created_at', '<=', $threshold)
+            ->orderBy('id')
+            ->chunkById(100, function ($orders) use (&$expired): void {
+                foreach ($orders as $order) {
+                    if ($this->cancelAbandonedContraentrega($order)) {
+                        $expired++;
+                    }
+                }
+            });
+
+        return $expired;
+    }
+
+    /**
+     * Horas que se espera el abono de un pedido contraentrega antes de
+     * cancelarlo. Se configura con `services.contraentrega.pending_ttl_hours`.
+     */
+    public function contraentregaTtlHours(): int
+    {
+        $configured = config(self::CONTRAENTREGA_TTL_CONFIG);
+        $hours = is_numeric($configured) ? (int) $configured : 0;
+
+        return $hours >= 1 ? $hours : self::CONTRAENTREGA_TTL_DEFAULT_HOURS;
     }
 
     /**
@@ -333,6 +385,28 @@ class OrderCancellationService
     | Cancelación
     |--------------------------------------------------------------------------
     */
+
+    /**
+     * Cierre atómico de un pedido abandonado: revalida bajo lock que siga sin
+     * abono confirmado y en `pendiente_de_pago` antes de cancelar y restockear.
+     */
+    private function cancelAbandonedContraentrega(Order $order): bool
+    {
+        return DB::transaction(function () use ($order): bool {
+            $locked = $this->lock($order);
+
+            if ((string) $locked->payment_method !== CheckoutService::PAYMENT_METHOD
+                || (string) $locked->status !== self::ORDER_PENDING
+                || ! $locked->requiresAdvance()
+                || $locked->hasConfirmedAdvance()) {
+                return false;
+            }
+
+            $this->markCancelled($locked);
+
+            return true;
+        });
+    }
 
     /**
      * Marca el pedido bloqueado como `cancelado` y devuelve su stock al inventario.
