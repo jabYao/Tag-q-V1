@@ -38,6 +38,13 @@ class RegistrationController extends Controller
     {
         $data = $request->validated();
 
+        // Honeypot: campo oculto que una persona nunca llena. Un bot recibe la
+        // misma respuesta que un registro exitoso, pero no se crea verificación,
+        // no se envía correo y no se guarda evidencia de consentimiento.
+        if ($this->isHoneypotTripped($request)) {
+            return $this->verificationSentResponse($request, $data['email']);
+        }
+
         // Limpieza segura: si había una verificación expirada para este correo, se descarta.
         RegistrationVerification::query()
             ->where('email', $data['email'])
@@ -69,11 +76,7 @@ class RegistrationController extends Controller
             $data['email'],
         );
 
-        $request->session()->put(self::SESSION_EMAIL, $data['email']);
-
-        return redirect()
-            ->route('register.verify')
-            ->with('status', 'Te enviamos un código de 6 dígitos a tu correo. Revisa tu bandeja (y el spam).');
+        return $this->verificationSentResponse($request, $data['email']);
     }
 
     /**
@@ -196,5 +199,37 @@ class RegistrationController extends Controller
     private function generateCode(): string
     {
         return str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+    }
+
+    /**
+     * ¿El bot rellenó el campo trampa del formulario?
+     *
+     * El campo `website` está oculto y fuera del orden de tabulación: una
+     * persona no lo ve ni lo llena; un bot que completa todos los inputs sí.
+     */
+    private function isHoneypotTripped(Request $request): bool
+    {
+        $website = $request->input('website', '');
+
+        // Un valor con forma de array solo puede venir de un bot: se descarta
+        // como honeypot lleno en vez de fallar al convertirlo a string.
+        if (! is_string($website)) {
+            return $website !== null;
+        }
+
+        return trim($website) !== '';
+    }
+
+    /**
+     * Respuesta idéntica para el registro exitoso y para el honeypot: el bot no
+     * puede distinguir un envío aceptado de uno descartado.
+     */
+    private function verificationSentResponse(Request $request, string $email): RedirectResponse
+    {
+        $request->session()->put(self::SESSION_EMAIL, $email);
+
+        return redirect()
+            ->route('register.verify')
+            ->with('status', 'Te enviamos un código de 6 dígitos a tu correo. Revisa tu bandeja (y el spam).');
     }
 }
