@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Order;
 use App\Support\RefundStatus;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Transiciones de estado del pedido para el panel administrativo.
@@ -108,32 +109,47 @@ class OrderStatusService
      */
     public function transition(Order $order, string $to): void
     {
-        $from = (string) $order->status;
+        // Bloquea la fila y revalida el estado real dentro de la transacción:
+        // una cancelación o un webhook concurrente pudo cambiar la fila entre
+        // la lectura del panel y este guardado. Sin el lock, el modelo
+        // obsoleto revivía un pedido cancelado con el stock ya restaurado.
+        DB::transaction(function () use ($order, $to): void {
+            $locked = Order::whereKey($order->getKey())->lockForUpdate()->first();
 
-        // Un reembolso en curso bloquea el avance operativo: el pedido no debe
-        // prepararse ni enviarse mientras Wompi no confirme la devolución.
-        if (RefundStatus::isPending($order->refund_status)
-            && in_array($to, ['en_preparacion', 'enviado', 'entregado'], true)) {
-            throw new \RuntimeException(
-                'El pedido tiene un reembolso en curso; no se puede avanzar hasta que Wompi lo confirme.'
-            );
-        }
+            if (! $locked) {
+                throw new \RuntimeException('El pedido no existe.');
+            }
 
-        if (! $this->canTransition($from, $to)) {
-            throw new \RuntimeException(
-                "Transición de estado inválida: no se puede pasar de «{$from}» a «{$to}»."
-            );
-        }
+            $from = (string) $locked->status;
 
-        if (in_array($to, ['pagado', 'en_preparacion'], true)
-            && $order->requiresAdvance()
-            && ! $order->hasConfirmedAdvance()) {
-            throw new \RuntimeException(
-                'El pedido contraentrega requiere confirmar el abono de envío antes de avanzar.'
-            );
-        }
+            // Un reembolso en curso bloquea el avance operativo: el pedido no debe
+            // prepararse ni enviarse mientras Wompi no confirme la devolución.
+            if (RefundStatus::isPending($locked->refund_status)
+                && in_array($to, ['en_preparacion', 'enviado', 'entregado'], true)) {
+                throw new \RuntimeException(
+                    'El pedido tiene un reembolso en curso; no se puede avanzar hasta que Wompi lo confirme.'
+                );
+            }
 
-        $order->status = $to;
-        $order->save();
+            if (! $this->canTransition($from, $to)) {
+                throw new \RuntimeException(
+                    "Transición de estado inválida: no se puede pasar de «{$from}» a «{$to}»."
+                );
+            }
+
+            if (in_array($to, ['pagado', 'en_preparacion'], true)
+                && $locked->requiresAdvance()
+                && ! $locked->hasConfirmedAdvance()) {
+                throw new \RuntimeException(
+                    'El pedido contraentrega requiere confirmar el abono de envío antes de avanzar.'
+                );
+            }
+
+            $locked->status = $to;
+            $locked->save();
+
+            // El llamador recibe el modelo con el estado y datos ya bloqueados.
+            $order->refresh();
+        });
     }
 }
